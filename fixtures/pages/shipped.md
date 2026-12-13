@@ -1,0 +1,1 @@
+Acme Notes changelog. 2026-12-13 - v2.4 released. Dark mode is now available to every user: open Settings > Appearance and choose Dark. It is part of the stable release, not a beta. ShipBond shipbond-7ffd448e97ba16b1. Earlier: 2026-11-30 - v2.3 faster search.
