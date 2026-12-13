@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+__pycache__/
+.pytest_cache/
+*.tsbuildinfo
+.env*
+*.session
+*token*
+key_*
+log.jsonl
+.venv/
