@@ -1,0 +1,4 @@
+.vercel
+*.tsbuildinfo
+AGENTS.md
+CLAUDE.md

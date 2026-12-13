@@ -1,0 +1,74 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0f0c;
+  --panel: #121a14;
+  --line: #24352a;
+  --ink: #eaf3ec;
+  --muted: #9bb3a2;
+  --go: #4ade80;
+  --warn: #fbbf24;
+  --no: #fb7185;
+  --radius: 12px;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(50rem 30rem at 10% -10%, rgba(74, 222, 128, 0.12), transparent 60%),
+    radial-gradient(40rem 30rem at 100% 0%, rgba(251, 191, 36, 0.08), transparent 60%),
+    var(--bg);
+  min-height: 100vh;
+}
+a { color: var(--go); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 32px 20px 60px; display: flex; flex-direction: column; gap: 18px; }
+.hero h1 { font-size: 2.6rem; margin: 4px 0 8px; letter-spacing: -0.02em; }
+.eyebrow { color: var(--go); text-transform: uppercase; letter-spacing: 0.12em; font-size: 0.75rem; margin: 0; }
+.lede { max-width: 820px; line-height: 1.55; }
+.muted { color: var(--muted); }
+.warn { color: var(--warn); }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.grid { display: grid; grid-template-columns: minmax(260px, 1fr) 2.2fr; gap: 18px; }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; min-width: 0; }
+.card h2 { margin-top: 0; }
+button {
+  background: var(--go); color: #06200f; border: 0; border-radius: 9px; padding: 9px 14px;
+  font-weight: 600; cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+button.link { background: none; color: var(--ink); padding: 2px 0; font-weight: 400; text-align: left; }
+button.link.on { color: var(--go); font-weight: 600; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; }
+.list { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; }
+.list li { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.tag { font-size: 0.75rem; border-radius: 6px; padding: 2px 6px; border: 1px solid var(--line); white-space: nowrap; }
+.tag.shipped, .verdict.shipped { color: var(--go); }
+.tag.not_shipped, .tag.expired, .verdict.not_shipped, .verdict.expired { color: var(--no); }
+.verdict { font-weight: 700; font-size: 1.1rem; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 12px 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.snap blockquote { margin: 8px 0; padding: 10px 12px; border-left: 3px solid var(--go); background: #0e1510; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+.hash { overflow-wrap: anywhere; color: var(--muted); }
+.readings li { margin-bottom: 6px; overflow-wrap: anywhere; }
+.outcome { border-radius: var(--radius); padding: 14px 16px; border: 1px solid var(--line); background: var(--panel); }
+.outcome p { margin: 6px 0 0; }
+.outcome.done { border-color: var(--go); }
+.outcome.refused { border-color: var(--no); }
+.outcome.pending { border-color: var(--warn); }
+.working { border: 1px dashed var(--warn); border-radius: var(--radius); padding: 12px 16px; color: var(--warn); }
+.confirm { border: 1px solid var(--warn); border-radius: 10px; padding: 12px; margin-bottom: 14px; line-height: 1.5; }
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); margin: 6px 0; }
+label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
+input, textarea, select {
+  background: #0c120e; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit;
+}
+code.code { color: var(--go); font-size: 1rem; }
+.foot { font-size: 0.85rem; text-align: center; }
