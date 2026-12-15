@@ -95,6 +95,14 @@ def settle(c, bid="dark-mode", who=STRANGER):
     return json.loads(c.settle(bid))
 
 
+def reply(*released, dates=None):
+    """A model answer: released or not per criterion, and the date the page gives (default
+    2025-12-20, before every deadline in these tests)."""
+    if dates is None:
+        dates = ["2025-12-20"] * len(released)
+    return {"criteria": list(released), "released_on": list(dates)}
+
+
 def books_ok(c):
     b = json.loads(c.get_balance())
     return int(b["balance"]) == int(b["held"]) + int(b["credits"])
@@ -399,7 +407,7 @@ def test_not_shipped_sends_the_bond_to_the_beneficiary():
     c = new()
     open_bond(c)
     gl.pages[URL] = "Roadmap. Dark mode: coming soon. ShipBond " + code()
-    gl.llm_reply = {"criteria": [False, False]}
+    gl.llm_reply = reply(False, False)
     to_deadline(c)
     out = settle(c)
     assert out["outcome"] == "final_not_shipped"
@@ -526,7 +534,7 @@ def test_the_page_is_frozen_at_the_first_reading_and_later_edits_change_nothing(
     open_bond(c, readings="3")
     first = "Roadmap: dark mode is planned. ShipBond " + code()
     gl.pages[URL] = first
-    gl.llm_reply = {"criteria": [False, False]}
+    gl.llm_reply = reply(False, False)
     to_deadline(c)
     settle(c)
     snap = json.loads(c.get_snapshot("dark-mode"))
@@ -684,6 +692,10 @@ def test_a_malformed_agreed_answer_reverts(forged):
         {"criteria": [True]},
         {"criteria": [True, True, True]},
         {"criteria": None},
+        {"criteria": [True, True]},
+        {"criteria": [True, True], "released_on": ["2025-12-20"]},
+        {"criteria": [True, True], "released_on": [20251220, 20251220]},
+        {"criteria": [True, True], "released_on": "2025-12-20"},
         {"shipped": True},
         {"unjudgeable": True},
         "not json at all",
@@ -707,23 +719,189 @@ def test_a_malformed_or_unjudgeable_answer_counts_for_nothing(reply):
 
 def test_shipped_is_computed_in_code_from_every_criterion():
     reset(gl)
+    deadline = 1_767_225_600  # 2026-01-01 00:00:00 UTC; the default answer dates 2025-12-20
     out = json.loads(
         M.judge_once(
-            {"criteria": CRITERIA, "feature": FEATURE, "deadline": 0},
-            {"text": "t", "complete": True, "frozen_at": 0},
+            {"criteria": CRITERIA, "feature": FEATURE, "deadline": deadline},
+            {"text": "t", "complete": True, "frozen_at": deadline},
             [],
         )
     )
     assert out["shipped"] is True
-    gl.llm_reply = {"criteria": [True, False], "shipped": True}
+    gl.llm_reply = {"criteria": [True, False], "released_on": ["2025-12-20", None], "shipped": True}
     out = json.loads(
         M.judge_once(
-            {"criteria": CRITERIA, "feature": FEATURE, "deadline": 0},
-            {"text": "t", "complete": True, "frozen_at": 0},
+            {"criteria": CRITERIA, "feature": FEATURE, "deadline": deadline},
+            {"text": "t", "complete": True, "frozen_at": deadline},
             [],
         )
     )
     assert out["shipped"] is False
+
+
+# -- on time: the release must be dated at or before the deadline ---------------------
+#
+# Steward request: a team ships late and posts an UNDATED release with the bond code before the
+# first settle. A criterion counts only when the page dates its release at or before the
+# deadline; the date is extracted by the model and compared with the stored deadline in code.
+
+
+def undated_page(bid="dark-mode", team=TEAM):
+    return (
+        "Changelog. Dark mode is now available to everyone: switch it on in Settings > "
+        "Appearance. ShipBond " + code(bid, team) + "."
+    )
+
+
+def test_an_undated_release_after_the_deadline_abstains_and_never_pays_the_team():
+    c = new()
+    open_bond(c)
+    gl.pages[URL] = undated_page()  # posted after the deadline, before the first settle
+    gl.llm_reply = reply(True, True, dates=[None, None])
+    to_deadline(c, delta=60)
+    with pytest.raises(UserError, match="release timing unknown"):
+        settle(c)
+    b = bond(c)
+    assert b["status"] == "open" and b["attempts"] == 0 and b["readings"] == 0
+    assert b["shipped_votes"] == 0 and b["not_shipped_votes"] == 0 and not b["has_snapshot"]
+    # Every later attempt abstains the same way; the window ends and the bond goes to the
+    # beneficiary, never to the team.
+    advance(gl, INTERVAL)
+    with pytest.raises(UserError, match="release timing unknown"):
+        settle(c)
+    gl.clock = bond(c)["settle_end"]
+    assert json.loads(c.expire("dark-mode"))["payee"] == BENEF
+    as_(STRANGER)
+    assert json.loads(c.payout("dark-mode"))["paid_to"] == BENEF
+    assert gl.transfers == [(BENEF, GEN)]
+
+
+def test_a_dated_late_release_is_not_met():
+    c = new()
+    open_bond(c)
+    deadline = bond(c)["deadline"]
+    late = M.utc_text(deadline + 60)[:16]  # "YYYY-MM-DD HH:MM", one minute after the deadline
+    gl.pages[URL] = shipped_page()
+    gl.llm_reply = reply(True, True, dates=[late, "2026-01-02"])
+    to_deadline(c, delta=600)
+    out = settle(c)
+    assert out["finding"] == "judged" and out["shipped"] is False
+    assert out["status"] == "not_shipped"
+    rec = json.loads(c.get_reading("dark-mode", 1))
+    assert rec["criteria"] == [False, False] and rec["timing"] == ["late", "late"]
+    assert rec["released_on"] == [late, "2026-01-02"] and rec["deadline"] == deadline
+    as_(STRANGER)
+    assert json.loads(c.payout("dark-mode"))["paid_to"] == BENEF
+
+
+def test_a_dated_on_time_release_is_met():
+    c = new()
+    open_bond(c)
+    deadline = bond(c)["deadline"]
+    exact = M.utc_text(deadline)[:19]  # "YYYY-MM-DD HH:MM:SS", exactly at the deadline
+    gl.pages[URL] = shipped_page()
+    gl.llm_reply = reply(True, True, dates=["2025-12-31", exact])
+    to_deadline(c, delta=600)
+    out = settle(c)
+    assert out["finding"] == "judged" and out["shipped"] is True and out["status"] == "shipped"
+    rec = json.loads(c.get_reading("dark-mode", 1))
+    assert rec["timing"] == ["on_time", "on_time"] and rec["criteria"] == [True, True]
+    as_(STRANGER)
+    assert json.loads(c.payout("dark-mode"))["paid_to"] == TEAM
+
+
+def test_a_date_only_release_on_the_deadline_day_is_unknown_and_abstains():
+    c = new()
+    open_bond(c)  # deadline 2026-01-01 01:00:00 UTC
+    gl.pages[URL] = shipped_page()
+    gl.llm_reply = reply(True, True, dates=["2025-12-31", "2026-01-01"])
+    to_deadline(c)
+    with pytest.raises(UserError, match="release timing unknown"):
+        settle(c)
+    assert bond(c)["attempts"] == 0
+
+
+def test_a_release_one_minute_late_or_early_is_decided_at_the_minute():
+    deadline = 1_767_229_200  # 2026-01-01 01:00:00 UTC
+    assert M.release_timing(True, "2026-01-01 00:59", deadline) == "on_time"
+    assert M.release_timing(True, "2026-01-01 01:00", deadline) == "unknown"  # 01:00:00-59
+    assert M.release_timing(True, "2026-01-01 01:00:00", deadline) == "on_time"
+    assert M.release_timing(True, "2026-01-01 01:00:01", deadline) == "late"
+    assert M.release_timing(True, "2026-01-01T01:01Z", deadline) == "late"
+    assert M.release_timing(True, "2025-12-31", deadline) == "on_time"
+    assert M.release_timing(True, "2026-01-02", deadline) == "late"
+    assert M.release_timing(False, "2025-12-31", deadline) == "not_released"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "soon",
+        "Dec 20 2025",
+        "2025-12-20T10:00+02:00",
+        "2026-02-30",
+        "2025-13-01",
+        20251220,
+    ],
+)
+def test_a_missing_or_unparseable_release_date_is_unknown(value):
+    assert M.release_span(value) is None
+    assert M.release_timing(True, value, 1_767_229_200) == "unknown"
+
+
+def test_one_late_criterion_decides_not_shipped_even_if_another_is_undated():
+    c = new()
+    open_bond(c)
+    gl.pages[URL] = shipped_page()
+    gl.llm_reply = reply(True, True, dates=[None, "2026-01-05"])
+    to_deadline(c, delta=600)
+    out = settle(c)
+    assert out["finding"] == "judged" and out["status"] == "not_shipped"
+
+
+def test_an_unreleased_criterion_decides_not_shipped_even_if_another_is_undated():
+    c = new()
+    open_bond(c)
+    gl.pages[URL] = shipped_page()
+    gl.llm_reply = reply(True, False, dates=[None, None])
+    to_deadline(c)
+    assert settle(c)["status"] == "not_shipped"
+
+
+def test_the_deadline_is_pinned_in_the_prompt():
+    c = new()
+    open_bond(c)
+    deadline = bond(c)["deadline"]
+    gl.pages[URL] = shipped_page()
+    to_deadline(c)
+    settle(c)
+    p = gl.prompts[-1]
+    assert "DEADLINE: " + M.utc_text(deadline) + " (unix " + str(deadline) + ")" in p
+    assert "released_on" in p and "Never guess a date" in p
+    assert "release date at or before the deadline" in gl.principles[-1]
+
+
+def test_a_forged_agreed_answer_whose_timing_does_not_follow_from_its_dates_reverts():
+    c = new()
+    open_bond(c)
+    gl.pages[URL] = shipped_page()
+    gl.consensus_override = json.dumps(
+        {
+            "finding": "judged",
+            "reason": "",
+            "shipped": True,
+            "criteria": [True, True],
+            "released": [True, True],
+            "released_on": [None, "2027-01-01"],
+            "timing": ["on_time", "on_time"],
+        }
+    )
+    to_deadline(c)
+    with pytest.raises(UserError, match="own check"):
+        settle(c)
+    assert bond(c)["attempts"] == 0
 
 
 def test_three_readings_decide_by_majority():
@@ -731,14 +909,14 @@ def test_three_readings_decide_by_majority():
     open_bond(c, readings="3")
     gl.pages[URL] = shipped_page()
     to_deadline(c)
-    gl.llm_reply = {"criteria": [True, True]}
+    gl.llm_reply = reply(True, True)
     settle(c)
     advance(gl, INTERVAL)
-    gl.llm_reply = {"criteria": [True, False]}
+    gl.llm_reply = reply(True, False)
     settle(c)
     assert bond(c)["status"] == "open"
     advance(gl, INTERVAL)
-    gl.llm_reply = {"criteria": [True, True]}
+    gl.llm_reply = reply(True, True)
     assert settle(c)["outcome"] == "final_shipped"
     assert bond(c)["readings"] == 3
 
@@ -747,7 +925,7 @@ def test_two_agreeing_readings_of_three_are_final():
     c = new()
     open_bond(c, readings="3")
     gl.pages[URL] = shipped_page()
-    gl.llm_reply = {"criteria": [False, True]}
+    gl.llm_reply = reply(False, True)
     to_deadline(c)
     settle(c)
     advance(gl, INTERVAL)
@@ -800,7 +978,7 @@ def test_a_not_shipped_answer_from_a_partial_page_counts_for_nothing():
     c = new()
     open_bond(c)
     gl.pages[URL] = long_page("ShipBond " + code() + " dark mode is planned.")
-    gl.llm_reply = {"criteria": [False, False]}
+    gl.llm_reply = reply(False, False)
     to_deadline(c)
     out = settle(c)
     assert out["outcome"] == "partial_page_no_vote"
@@ -957,7 +1135,7 @@ def test_the_books_balance_through_a_random_run():
             gl.pages[URL] = rng.choice(
                 [shipped_page(bid), "no code here", Exception("down"), long_page("x")]
             )
-            gl.llm_reply = rng.choice([{"criteria": [True, True]}, {"criteria": [False, True]}])
+            gl.llm_reply = rng.choice([reply(True, True), reply(False, True)])
             try:
                 settle(c, bid)
             except UserError:

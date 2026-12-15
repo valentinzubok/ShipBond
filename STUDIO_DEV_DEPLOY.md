@@ -3,22 +3,40 @@
 | | |
 |---|---|
 | **Network** | GenLayer Studio Dev / Studio Next — chain `61997` |
-| **Contract** | [`0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7`](https://explorer-studio-dev.genlayer.com/address/0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7) |
-| **Deploy tx** | [`0x49a82adc…e97a86`](https://explorer-studio-dev.genlayer.com/tx/0x49a82adccd53242c329d1f5f3e3cd4b3a6768009ffd617bf4279da876ce97a86) from `0x37974183192EeF6A6e9B554faEeF76b150aE27B3`, a throwaway key with no role in the contract |
+| **Contract** | [`0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93`](https://explorer-studio-dev.genlayer.com/address/0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93) |
+| **Deploy tx** | [`0x83e71ada…92dd20`](https://explorer-studio-dev.genlayer.com/tx/0x83e71adabfd06d099dc0de3616c3810faf9c184a423c77992e3138e7de92dd20) from `0xe6b08De40348B8BaeA7F3ef59812294f97Ace4AE`, a throwaway key with no role in the contract |
 | **Source** | [`contracts/ShipBond.py`](contracts/ShipBond.py) — runner `py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0` |
-| **Source sha256** | `35f367c9ab21b76dd4971d70db796f49da6682d9bc641e6533637b5af29a5447` |
+| **Source sha256** | `8c960e49ef85e2ca7eceb1b692495f2cd54f01df6de01a5aebd5f0f04c3117e8` |
+| **Replaces** | `0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7` (sha256 `35f367c9…29a5447`), which let a model verdict decide timing. See [What changed](#what-changed-in-this-deploy) |
 
 The same file, byte-identical, is in both repositories: [ShipBondCore](https://github.com/valentinzubok/ShipBondCore)
 (contract only) and [ShipBond](https://github.com/valentinzubok/ShipBond) (contract + console).
+
+## What changed in this deploy
+
+Steward request: *a team ships late and posts an undated release with the bond code before the first successful
+settlement; validators could count it as shipped and pay the team despite the missed deadline.*
+
+* For every criterion the model now reports two things only: whether the page shows it released, and the date the page
+  gives for that release (`released_on`, or `null`). It no longer judges timing.
+* The contract compares that date with the deadline stored at `open_bond`, in code (`release_span`, `release_timing`,
+  `timed_verdict`). A date-only entry spans the whole UTC day, `HH:MM` a minute, `HH:MM:SS` a second; a criterion is
+  met only if that whole span ends at or before the deadline. A span starting after the deadline is late (not met).
+* Undated, unparseable, or a date-only release on the deadline day = timing unknown. When the outcome depends on it
+  (no criterion is clearly unmet), validators abstain: `settle` reverts with `UserError` "release timing unknown",
+  nothing is recorded or frozen, and the bond can only end with the beneficiary (via `expire`).
+* The deadline is pinned in the prompt (UTC text and unix seconds) and in the consensus principle; after consensus the
+  contract re-derives the finding from the agreed dates and the stored deadline, and reverts on any mismatch.
+* Every reading stores `released_on`, `timing` and the `deadline` it was compared against.
 
 ## Verify the source yourself
 
 ```bash
 curl -s -X POST https://studio-dev.genlayer.com/api -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"gen_getContractCode","params":["0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7"]}' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"gen_getContractCode","params":["0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93"]}' \
   | python3 -c "import sys,json,base64,hashlib; print(hashlib.sha256(base64.b64decode(json.load(sys.stdin)['result'])).hexdigest())"
 shasum -a 256 contracts/ShipBond.py
-# both print 35f367c9ab21b76dd4971d70db796f49da6682d9bc641e6533637b5af29a5447
+# both print 8c960e49ef85e2ca7eceb1b692495f2cd54f01df6de01a5aebd5f0f04c3117e8
 ```
 
 CI runs the same comparison on every push (`scripts/verify_deployment.py`); an RPC outage is reported as
@@ -26,90 +44,102 @@ CI runs the same comparison on every push (`scripts/verify_deployment.py`); an R
 
 ## Runner
 
-`py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0` is the runner listed as `latest` for `py-genlayer`
-(GenVM executor v0.4) on the [official runners page](https://sdk.genlayer.com/main/executor/v0.4.0/python-sdk/available-runners.html),
-read on 2026-12-13. Before this deploy a throwaway probe contract with the same header was deployed and read back on
-Studio Dev (probe `0xBE04b9C6B9124e040dd19063b1ad8f04467E15c6`, tx
-[`0x8069b459…69ee03`](https://explorer-studio-dev.genlayer.com/tx/0x8069b4599a6ff7ed01fb0f979537a238f0c115d874ec93b6a726a94a6f69ee03)); the `# v0.3.0`
-header line is accepted.
+`py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0`, the same runner as the previous deploy (GenVM
+executor v0.4, listed as `latest` on the [official runners page](https://sdk.genlayer.com/main/executor/v0.4.0/python-sdk/available-runners.html)
+on 2026-12-13). Studio Dev accepted the deploy on 2026-12-15 (tx above, execution `SUCCESS`).
 
 ## Lint
 
 `sh scripts/lint_current_sdk.sh` — `genvm-lint lint` on the file as deployed, then `check` and `typecheck` on a copy
 whose header uses the runner bundled with the public linter (`1jb45aa8…`); the linter cannot download the v0.4 runner.
-The contract body is byte-identical. Result on 2026-12-13: `Lint passed (3 checks)`, `Validation passed`
-(16 methods: 11 view, 5 write), `No type errors found`.
+The contract body is byte-identical. Result on 2026-12-15: `Lint passed (3 checks)`, `Validation passed`
+(16 methods: 11 view, 5 write), `No type errors found`. Tests: `python3 -m pytest -q` → 126 passed.
 
 ## The run
 
-All of it ran on 2026-12-13 between 18:11:53 and 18:39:16 UTC as one state-aware script
+All of it ran on 2026-12-15 between 17:18:04 and 17:45:14 UTC as one state-aware script
 (`scripts/chain/run.mjs` in the [ShipBond](https://github.com/valentinzubok/ShipBond) project repository; raw log
 [`docs/demo_run.log`](docs/demo_run.log)). It reads the chain before every step and waits for chain
-time, not for a guess. Accounts are throwaway test keys:
+time. Accounts are throwaway test keys:
 
-* team `0xb7422Ab534dD1C7D04F06e1205b1a1891c80e9DF` — opens every bond
-* beneficiary `0x778D453EAd9f35A40fDa34020b1EC1487CccE90A` — named in every bond except the refused one
-* stranger `0xfdD294E8c34f20676b8828bAbAb620362e7B6d07` — runs settle, expire and most payouts (anyone may)
+* team `0x6720F8ff944325F36b9253654378FeF0ba16Ce3f` — opens every bond
+* beneficiary `0xb22486C043faD2C7da93511AE7d49619e8A188a1` — named in every bond except the refused one
+* stranger `0x4DBC803e089f7A8622dA66caEebD8C06632614C3` — runs settle, expire and most payouts (anyone may)
 
-Four bonds of 1 GEN each, one reading decides (`readings_required 1`), 120 s between attempts, deadline 300 s after
+Six bonds of 1 GEN each, one reading decides (`readings_required 1`), 120 s between attempts, deadline 300 s after
 opening:
 
 | Bond | Feature | Evidence page | Bond code | Settle window |
 |---|---|---|---|---|
-| `sb-dark-mode` | Dark mode for Acme Notes | [`shipped.md`](fixtures/pages/shipped.md): released, carries the code | `shipbond-7ffd448e97ba16b1` | 600 s |
-| `sb-csv-export` | CSV export for Acme Notes | [`notyet.md`](fixtures/pages/notyet.md): "coming soon", carries the code | `shipbond-3f2df2692a4ad579` | 600 s |
-| `sb-no-code` | Offline mode for Acme Notes | [`nocode.md`](fixtures/pages/nocode.md): says released, no bond code | `shipbond-18bfada421dd44a9` | 600 s |
-| `sb-release-page` | Plugin API in Acme Notes v3.0 | `https://httpbin.org/status/404`: never returns a page | `shipbond-890fedb42bddf79f` | 1200 s |
+| `sb-dark-mode` | Dark mode for Acme Notes | [`shipped.md`](fixtures/pages/shipped.md): released, dated 2026-12-14 (on time), carries the code | `shipbond-7ef3e48f9671913a` | 600 s |
+| `sb-csv-export` | CSV export for Acme Notes | [`notyet.md`](fixtures/pages/notyet.md): "coming soon", carries the code | `shipbond-66b84e999404a038` | 600 s |
+| `sb-no-code` | Offline mode for Acme Notes | [`nocode.md`](fixtures/pages/nocode.md): says released, no bond code | `shipbond-7c46fe433d4dab8a` | 600 s |
+| `sb-release-page` | Plugin API in Acme Notes v3.0 | `https://httpbin.org/status/404`: never returns a page | `shipbond-ed63db402dbb64e7` | 1200 s |
+| `sb-undated` | Tags for Acme Notes | [`undated.md`](fixtures/pages/undated.md): **undated** release, carries the code (the steward's case) | `shipbond-c5938faeabf51fdd` | 600 s |
+| `sb-late` | Note templates for Acme Notes | [`late.md`](fixtures/pages/late.md): released "2026-12-15 17:32 UTC", after the deadline 2026-12-15 17:23:54 UTC | `shipbond-c76cbfc247ba757c` | 1200 s |
 
-**Demo pages.** The repositories were not public during the run, so the pages were served by
-`https://httpbin.org/base64/<text>`, a public echo service that returns exactly the text encoded in its URL. They are
-demo texts about a made-up app, not a real team's changelog; the URLs and files are in
+**Demo pages.** Served by `https://httpbin.org/base64/<text>`, a public echo service that returns exactly the text
+encoded in its URL; demo texts about a made-up app, not a real team's changelog. URLs and files are in
 [`fixtures/pages/`](fixtures/pages/). The frozen text and its sha-256 are on chain (`get_snapshot`).
 
-22 transactions: 7 reverted with a `UserError` and 1 refused in its return value (tx 1). Every call is below, including
-the refused ones. Messages and findings are copied from the script's log and chain reads.
+29 transactions: 8 reverted with a `UserError` and 1 refused in its return value (tx 1). Every call is below, including
+the refused ones. Messages and findings are copied from the script's log and chain reads (`scripts/chain/gen_record.py
+docs/demo_run.log`).
 
 | # | Call | Sender | Result | What happened | Tx |
 |---|------|--------|--------|---------------|----|
-| 1 | `open_bond(sb-self) value 1 GEN` | team | SUCCESS | open with the team as its own beneficiary (refused, value credited) | [`0x6e2ba30e…b3940c`](https://explorer-studio-dev.genlayer.com/tx/0x6e2ba30ef03356b01e4a1d208a7941ed5ad0c815ef41257c1dad888567b3940c) |
-| 2 | `open_bond(sb-dark-mode) value 1 GEN` | team | SUCCESS | open the dark-mode bond (1 GEN, deadline in 300 s) | [`0x0c988280…b90d45`](https://explorer-studio-dev.genlayer.com/tx/0x0c98828056516fdb1fbe54db6f91dd51535a69d80c562c8a1444f1a9b6b90d45) |
-| 3 | `settle(sb-dark-mode)` | team | **ERROR** | the team settles before the deadline: **UserError** `too early: settle opens at the deadline 1797185815 (2026-12-13 18:16:55 UTC)` | [`0x248b2bb0…b97777`](https://explorer-studio-dev.genlayer.com/tx/0x248b2bb0399c55eadf83da158d6ea3d76e72ff121bed96df305beb56d6b97777) |
-| 4 | `open_bond(sb-csv-export) value 1 GEN` | team | SUCCESS | open the CSV-export bond (1 GEN) | [`0xa872cc24…ae49d9`](https://explorer-studio-dev.genlayer.com/tx/0xa872cc24e27fe5e4952022faed7e9c25ffbcf06cb89eb0e88d4ac1d328ae49d9) |
-| 5 | `open_bond(sb-no-code) value 1 GEN` | team | SUCCESS | open a bond whose page lacks the bond code (1 GEN) | [`0x6167ed4d…c43b5c`](https://explorer-studio-dev.genlayer.com/tx/0x6167ed4d790db559e9b49d5d6a942dc597fc87f721bcded75b074e5dfbc43b5c) |
-| 6 | `open_bond(sb-release-page) value 1 GEN` | team | SUCCESS | open a bond on a release page that never appears (1 GEN) | [`0xe8b2baa7…b582b8`](https://explorer-studio-dev.genlayer.com/tx/0xe8b2baa751a7e0294d3eae102d9cdbfbf9e0cc017ffd5f810e9c31f411b582b8) |
-| 7 | `payout(sb-dark-mode)` | stranger | **ERROR** | payout before any outcome: **UserError** `this bond has no outcome yet` | [`0x29bec29c…340686`](https://explorer-studio-dev.genlayer.com/tx/0x29bec29ce6a86ced0b834a5f1ae565e47f587d3cef4e84562cefb4189a340686) |
-| 8 | `settle(sb-dark-mode)` | stranger | SUCCESS | settle dark-mode (page shows it shipped) → finding `judged`, criteria [met, met], outcome `final_shipped`, status `shipped` | [`0xe9349511…14f972`](https://explorer-studio-dev.genlayer.com/tx/0xe93495116df3ce181072991e1a881e978a49332ed0a0ca7dfd690c032014f972) |
-| 9 | `settle(sb-dark-mode)` | team | **ERROR** | settle dark-mode again: **UserError** `this bond is already decided: shipped` | [`0x6e2dfcec…f2a751`](https://explorer-studio-dev.genlayer.com/tx/0x6e2dfceceafb6bdeb64794463fd9fb3c66a70dbc71091d255149bffe19f2a751) |
-| 10 | `settle(sb-csv-export)` | stranger | SUCCESS | settle csv-export (page says coming soon) → finding `judged`, criteria [not met, not met], outcome `final_not_shipped`, status `not_shipped` | [`0xee7016ef…12eb4e`](https://explorer-studio-dev.genlayer.com/tx/0xee7016ef360c7f9a8cb48c0c1319611e5dbfcd760fa5ead607755385e812eb4e) |
-| 11 | `settle(sb-no-code)` | stranger | SUCCESS | settle no-code (bond code missing) → finding `code` (bond_code_missing), outcome `final_not_shipped`, status `not_shipped` | [`0xf4ef27dc…33715b`](https://explorer-studio-dev.genlayer.com/tx/0xf4ef27dc8a90e97bcfb2752964cb8176224f4952aae47569a7c8238c0533715b) |
-| 12 | `settle(sb-release-page)` | stranger | SUCCESS | settle release-page (page cannot be fetched) → finding `unreachable` (page_error), outcome `no_vote`, status `open` | [`0x40d8eeb7…edd8df`](https://explorer-studio-dev.genlayer.com/tx/0x40d8eeb7e519062d396169c1d3652eef5f15b9b9436dd1141ee23694abedd8df) |
-| 13 | `settle(sb-release-page)` | stranger | **ERROR** | settle release-page again before the interval: **UserError** `the next reading opens at 1797186018` | [`0x681b6688…08f3b7`](https://explorer-studio-dev.genlayer.com/tx/0x681b66880c1aa590d3f4853df9b8e77ec37d7d9c5006e103aea911174408f3b7) |
-| 14 | `expire(sb-release-page)` | stranger | **ERROR** | expire release-page while the settle window is open: **UserError** `the settle window is still open; expire opens at 1797187049` | [`0x1a47e648…ce223c`](https://explorer-studio-dev.genlayer.com/tx/0x1a47e6481f4cde00295f8941f76f3aa965c5070ff413373ce8d5874a06ce223c) |
-| 15 | `payout(sb-dark-mode)` | stranger | SUCCESS | pay out dark-mode (to the team) | [`0x9b7bc608…d5a3b5`](https://explorer-studio-dev.genlayer.com/tx/0x9b7bc608b4520cb6f4887ef90c24988b3c1b908d948e1f4e87eb5aeeecd5a3b5) |
-| 16 | `payout(sb-dark-mode)` | beneficiary | **ERROR** | pay out dark-mode again: **UserError** `this bond was already paid to 0xb7422Ab534dD1C7D04F06e1205b1a1891c80e9DF` | [`0x17ae6114…c01283`](https://explorer-studio-dev.genlayer.com/tx/0x17ae61140c8565633f85ca5870ab7c6c172d30664483c9f916e5b4a37cc01283) |
-| 17 | `payout(sb-csv-export)` | stranger | SUCCESS | pay out csv-export (to the beneficiary) | [`0x869d5139…66aab5`](https://explorer-studio-dev.genlayer.com/tx/0x869d5139a20434d53c2bb04196cff5853f3c8bc810f3da16a80db6d2e466aab5) |
-| 18 | `payout(sb-no-code)` | beneficiary | SUCCESS | pay out no-code (to the beneficiary) | [`0x344be098…32fa3a`](https://explorer-studio-dev.genlayer.com/tx/0x344be0981ca78bc5cbf28130f61ad1cdc6fa65e4d04e5a660e7f86f21132fa3a) |
-| 19 | `settle(sb-release-page)` | stranger | **ERROR** | settle release-page after the settle window: **UserError** `the settle window closed at 1797187049; call expire` | [`0x41e2af8e…47c61b`](https://explorer-studio-dev.genlayer.com/tx/0x41e2af8e926cb46a4955bec037285f777f2d4dd9171e3ce07610b99c5047c61b) |
-| 20 | `expire(sb-release-page)` | stranger | SUCCESS | expire release-page (nobody proved it shipped) | [`0xcafc0e1c…994c83`](https://explorer-studio-dev.genlayer.com/tx/0xcafc0e1c4bc0b78e279cb1d8c685e07cce09c65dcde880324627915e4d994c83) |
-| 21 | `payout(sb-release-page)` | stranger | SUCCESS | pay out release-page (to the beneficiary) | [`0xbe551d18…cd8f93`](https://explorer-studio-dev.genlayer.com/tx/0xbe551d18fc012d25efe7a9cb1de932d57edce3f37dcbc90f4c0460b767cd8f93) |
-| 22 | `withdraw_credit()` | team | SUCCESS | the team withdraws the credit from step 1 | [`0xe1bdb900…eb7b61`](https://explorer-studio-dev.genlayer.com/tx/0xe1bdb90083bf040d5fe1194b2bb7a6fdc2c0b30de1808ef2d7038d70a7eb7b61) |
+| 1 | `open_bond(sb-self) value 1 GEN` | team | SUCCESS | open with the team as its own beneficiary (refused, value credited) | [`0x6c0f46c9…beb17e`](https://explorer-studio-dev.genlayer.com/tx/0x6c0f46c9e8003f0f855250bec649b4d44f22ccef1fc802041d234c21e8beb17e) |
+| 2 | `open_bond(sb-dark-mode) value 1 GEN` | team | SUCCESS | open the dark-mode bond (page dated the day before, 1 GEN, deadline in 300 s) | [`0x4c144009…ddca1f`](https://explorer-studio-dev.genlayer.com/tx/0x4c144009ea36c73cd60d1aac6355b59d04819945e0368fa254c9f98fa8ddca1f) |
+| 3 | `settle(sb-dark-mode)` | team | **ERROR** | the team settles before the deadline: **UserError** `too early: settle opens at the deadline 1797355385 (2026-12-15 17:23:05 UTC)` | [`0x62af2e74…27b5f5`](https://explorer-studio-dev.genlayer.com/tx/0x62af2e747391dd731fbca8d928d8a398470f172a5659940f32254c392a27b5f5) |
+| 4 | `open_bond(sb-csv-export) value 1 GEN` | team | SUCCESS | open the CSV-export bond (1 GEN) | [`0xa05c31c1…c75983`](https://explorer-studio-dev.genlayer.com/tx/0xa05c31c1d33a730a3ac9af0499a6e198e54d62fc0f283e03f798221c57c75983) |
+| 5 | `open_bond(sb-no-code) value 1 GEN` | team | SUCCESS | open a bond whose page lacks the bond code (1 GEN) | [`0xee249987…458a43`](https://explorer-studio-dev.genlayer.com/tx/0xee2499870175085e09ea3d67e89de59b43dd5ae394a279f35d6512766c458a43) |
+| 6 | `open_bond(sb-release-page) value 1 GEN` | team | SUCCESS | open a bond on a release page that never appears (1 GEN) | [`0x4252c440…6ce270`](https://explorer-studio-dev.genlayer.com/tx/0x4252c440ad2ef11afe489d0c57f9bee39ba4370c27d8e8c66bd0ef98a66ce270) |
+| 7 | `open_bond(sb-undated) value 1 GEN` | team | SUCCESS | open a bond whose page shows an UNDATED release with the code (1 GEN) | [`0x3c4446d6…d5af72`](https://explorer-studio-dev.genlayer.com/tx/0x3c4446d6acc4838db3ac85ff076d80600337134c24819d0c75dc6b99eed5af72) |
+| 8 | `open_bond(sb-late) value 1 GEN` | team | SUCCESS | open a bond whose page dates the release AFTER the deadline (1 GEN) | [`0xbd9d1c08…f7a21f`](https://explorer-studio-dev.genlayer.com/tx/0xbd9d1c082bbd7fc467223c0ee2d62980bfffc60d2dcacfb028de392992f7a21f) |
+| 9 | `payout(sb-dark-mode)` | stranger | **ERROR** | payout before any outcome: **UserError** `this bond has no outcome yet` | [`0xbcaebf26…c8bc2a`](https://explorer-studio-dev.genlayer.com/tx/0xbcaebf266760bcb1a574463b36245c5822cd5db74e3d0bc78d7ac1b0adc8bc2a) |
+| 10 | `settle(sb-dark-mode)` | stranger | SUCCESS | settle dark-mode (page dated before the deadline) → finding `judged`, criteria [met, met; release dates [2026-12-14 on_time, 2026-12-14 on_time] vs deadline 1797355385], outcome `final_shipped`, status `shipped` | [`0xf66b24c7…1ec475`](https://explorer-studio-dev.genlayer.com/tx/0xf66b24c7994d461411ef40c78ce74722ba297a980e7170a329ac8a4dc81ec475) |
+| 11 | `settle(sb-dark-mode)` | team | **ERROR** | settle dark-mode again: **UserError** `this bond is already decided: shipped` | [`0xa6b1959c…390fb9`](https://explorer-studio-dev.genlayer.com/tx/0xa6b1959c64886021e9b095507148f20ade3a1b018bc22f9633b7988065390fb9) |
+| 12 | `settle(sb-csv-export)` | stranger | SUCCESS | settle csv-export (page says coming soon) → finding `judged`, criteria [not met, not met; release dates [undated not_released, undated not_released] vs deadline 1797355401], outcome `final_not_shipped`, status `not_shipped` | [`0xa3b7da8d…1e0ac4`](https://explorer-studio-dev.genlayer.com/tx/0xa3b7da8d9aa5d72c847a7a8725e411e14c6b2d7154704b4e11840985ce1e0ac4) |
+| 13 | `settle(sb-no-code)` | stranger | SUCCESS | settle no-code (bond code missing) → finding `code` (bond_code_missing), outcome `final_not_shipped`, status `not_shipped` | [`0xe87ce191…f59d74`](https://explorer-studio-dev.genlayer.com/tx/0xe87ce19154a2e023b3157d9a04838e26aef519ac86bbdaed4b10dbb0c2f59d74) |
+| 14 | `settle(sb-undated)` | stranger | **ERROR** | settle undated (release has no date: validators abstain): **UserError** `release timing unknown: the page does not date the release at or before the deadline 2026-12-15 17:23:46 UTC; validators abstain and nothing is recorded` | [`0xb2b6f6d0…e206c9`](https://explorer-studio-dev.genlayer.com/tx/0xb2b6f6d0077555ead5c2fde26ce4229e1aad03ecd53860dce358289d4de206c9) |
+| 15 | `settle(sb-release-page)` | stranger | SUCCESS | settle release-page (page cannot be fetched) → finding `unreachable` (page_error), outcome `no_vote`, status `open` | [`0xf884378e…e3b913`](https://explorer-studio-dev.genlayer.com/tx/0xf884378ebfae1e89b108c8694fbfc09eb2ef3184500142abd18e4a8622e3b913) |
+| 16 | `settle(sb-release-page)` | stranger | **ERROR** | settle release-page again before the interval: **UserError** `the next reading opens at 1797355614` | [`0xf0424bc7…d9700c`](https://explorer-studio-dev.genlayer.com/tx/0xf0424bc70e8d707afb1e260f956f0b70b1ad51dd3d8abbc241ad294eecd9700c) |
+| 17 | `expire(sb-release-page)` | stranger | **ERROR** | expire release-page while the settle window is open: **UserError** `the settle window is still open; expire opens at 1797356618` | [`0xce5f684d…f0a5f1`](https://explorer-studio-dev.genlayer.com/tx/0xce5f684d308de59ae42d82416041a694e9a80a8afae51ac080011f78b6f0a5f1) |
+| 18 | `settle(sb-late)` | stranger | SUCCESS | settle late (release dated after the deadline) → finding `judged`, criteria [not met, not met; release dates [2026-12-15 17:32 late, 2026-12-15 17:32 late] vs deadline 1797355434], outcome `final_not_shipped`, status `not_shipped` | [`0xd1d3e418…b19d2e`](https://explorer-studio-dev.genlayer.com/tx/0xd1d3e418932390c1b2c4201116fd28098f5375418872e7027ebe0b83c2b19d2e) |
+| 19 | `payout(sb-dark-mode)` | stranger | SUCCESS | pay out dark-mode (to the team) | [`0xefa4f8fa…9e8905`](https://explorer-studio-dev.genlayer.com/tx/0xefa4f8fa8c029546843747935dae958cc9daa857c91f13d858475f7e4a9e8905) |
+| 20 | `payout(sb-dark-mode)` | beneficiary | **ERROR** | pay out dark-mode again: **UserError** `this bond was already paid to 0x6720F8ff944325F36b9253654378FeF0ba16Ce3f` | [`0xf9c17ead…026186`](https://explorer-studio-dev.genlayer.com/tx/0xf9c17eadee2d80e04f4ceb70a4378e779ebcf5904999973aafd0757453026186) |
+| 21 | `payout(sb-csv-export)` | stranger | SUCCESS | pay out csv-export (to the beneficiary) | [`0xf11695f3…b22925`](https://explorer-studio-dev.genlayer.com/tx/0xf11695f3de2f955e6ecaf81809413026d42fd9e163399eb582a8efb823b22925) |
+| 22 | `payout(sb-no-code)` | beneficiary | SUCCESS | pay out no-code (to the beneficiary) | [`0x9d77e128…e95a7a`](https://explorer-studio-dev.genlayer.com/tx/0x9d77e12866553027218df3f6b0dc0782091ff05bbe88bc333558c1423ae95a7a) |
+| 23 | `payout(sb-late)` | stranger | SUCCESS | pay out late (to the beneficiary) | [`0x7c7f9aa7…1147a6`](https://explorer-studio-dev.genlayer.com/tx/0x7c7f9aa782273b22b2898713f513fa5b0b7bad30850e6720e01c8f95a71147a6) |
+| 24 | `expire(sb-undated)` | stranger | SUCCESS | expire undated (the release was never dated on time) | [`0x331ef625…055e1a`](https://explorer-studio-dev.genlayer.com/tx/0x331ef62510a4dc352a6705d14341899b389b4129169da461d892d057ce055e1a) |
+| 25 | `payout(sb-undated)` | stranger | SUCCESS | pay out undated (to the beneficiary, not the team) | [`0x8eb20147…f35e9a`](https://explorer-studio-dev.genlayer.com/tx/0x8eb201473b1ce7a98f5fa3f87de0b96d24b97e3adedf89ebaae18cc9d6f35e9a) |
+| 26 | `settle(sb-release-page)` | stranger | **ERROR** | settle release-page after the settle window: **UserError** `the settle window closed at 1797356618; call expire` | [`0x7ffde525…db2a6c`](https://explorer-studio-dev.genlayer.com/tx/0x7ffde52589623bfb219fae9482a96baff7eeba37e5cef2b89d4967df7adb2a6c) |
+| 27 | `expire(sb-release-page)` | stranger | SUCCESS | expire release-page (nobody proved it shipped) | [`0x2c1795c4…92aad5`](https://explorer-studio-dev.genlayer.com/tx/0x2c1795c499b48a5700a772fc71a35be256a45968b8281b1b18c9699d7692aad5) |
+| 28 | `payout(sb-release-page)` | stranger | SUCCESS | pay out release-page (to the beneficiary) | [`0x5cac9ad9…90d844`](https://explorer-studio-dev.genlayer.com/tx/0x5cac9ad939cf37f6da75bc722bb8cc142b8fa06c68a2e02412ef8eaa5190d844) |
+| 29 | `withdraw_credit()` | team | SUCCESS | the team withdraws the credit from step 1 | [`0x813bb789…466091`](https://explorer-studio-dev.genlayer.com/tx/0x813bb78904ef208016f67eb70e8d849a45fea0fd9b0cbd0ae38c6ce97b466091) |
 
 ### What the run shows
 
+* **An undated release does not pay the team (the steward's case).** `sb-undated`: the page shows the release with the
+  bond code but no date. `settle` reverted: **UserError** `release timing unknown: the page does not date the release at
+  or before the deadline 2026-12-15 17:23:46 UTC; validators abstain and nothing is recorded` (tx 14,
+  [`0xb2b6f6d0…e206c9`](https://explorer-studio-dev.genlayer.com/tx/0xb2b6f6d0077555ead5c2fde26ce4229e1aad03ecd53860dce358289d4de206c9)).
+  Read right after: status `open`, 0 attempts, no snapshot. After the settle window `expire` closed it (tx 24) and the
+  payout sent 1 GEN to the beneficiary, not the team (tx 25).
+* **A dated late release is not met.** `sb-late`: validators copied `2026-12-15 17:32` for both criteria; the contract
+  compared it with the stored deadline `1797355434` (17:23:54 UTC) → timing `late`, criteria [not met, not met],
+  `final_not_shipped` (tx 18); 1 GEN to the beneficiary (tx 23).
+* **A dated on-time release is met.** `sb-dark-mode`: dates `2026-12-14` → `on_time` vs deadline `1797355385`,
+  `final_shipped` (tx 10); 1 GEN to the team (tx 19); a second settle (tx 11) and a second payout (tx 20) were refused.
 * **Nobody settles early.** The team's own settle before the deadline was refused before any fetch (tx 3).
-* **Shipped → team.** `sb-dark-mode`: validators read the frozen page and agreed every criterion is met →
-  `final_shipped`; the payout sent 1 GEN to the team (tx 15); a second settle (tx 9) and a second payout (tx 16) were refused.
-* **Not shipped → beneficiary.** `sb-csv-export`: the page says "coming soon" → criteria [not met, not met],
-  `final_not_shipped`; 1 GEN to the beneficiary (tx 17).
-* **Whose page.** `sb-no-code`: the page claims the feature is released but does not carry the bond code → not shipped,
-  decided in code with no model call (`finding: code`, `bond_code_missing`); 1 GEN to the beneficiary (tx 18).
-* **The page cannot be fetched.** `sb-release-page`: the attempt was recorded as `unreachable` (`page_error`), nothing
-  frozen, nothing decided (tx 12); a second attempt inside the interval (tx 13) and an expire while the window was open
-  (tx 14) were refused; after the window a settle was refused (tx 19), `expire` closed it (tx 20) and the payout sent
-  1 GEN to the beneficiary (tx 21).
-* **Payout needs an outcome.** A payout before any outcome was refused (tx 7).
-* **A refused payable call keeps the money.** Tx 1 named the team as its own beneficiary: `open_bond` returned
-  `opened: false` without reverting and booked the 1 GEN as a credit (`get_credit` read 1000000000000000000 right after), which the team withdrew (tx 22).
+* **Not shipped → beneficiary.** `sb-csv-export`: "coming soon" → `not_released` ×2, `final_not_shipped`; tx 21.
+* **Whose page.** `sb-no-code`: no bond code → not shipped in code, no model call (`finding: code`); tx 22.
+* **The page cannot be fetched.** `sb-release-page`: `unreachable` (`page_error`), nothing frozen or decided (tx 15); a
+  second attempt inside the interval (tx 16) and an expire while the window was open (tx 17) were refused; after the
+  window a settle was refused (tx 26), `expire` closed it (tx 27) and the payout went to the beneficiary (tx 28).
+* **Payout needs an outcome** (tx 9). **A refused payable call keeps the money:** tx 1 named the team as its own
+  beneficiary, `open_bond` returned `opened: false` without reverting and booked 1 GEN as a credit (`get_credit` read
+  1000000000000000000 right after), which the team withdrew (tx 29).
 
 ### End state (read from chain after the last transaction)
 
@@ -117,32 +147,45 @@ the refused ones. Messages and findings are copied from the script's log and cha
 
 | Bond | Status | Decided by | Readings / attempts | Paid to |
 |---|---|---|---|---|
-| `sb-dark-mode` | `shipped` | validators | 1 / 1 | team (`0xb7422Ab534dD1C7D04F06e1205b1a1891c80e9DF`) |
-| `sb-csv-export` | `not_shipped` | validators | 1 / 1 | beneficiary (`0x778D453EAd9f35A40fDa34020b1EC1487CccE90A`) |
-| `sb-no-code` | `not_shipped` | code | 1 / 1 | beneficiary (`0x778D453EAd9f35A40fDa34020b1EC1487CccE90A`) |
-| `sb-release-page` | `expired` | default | 0 / 1 | beneficiary (`0x778D453EAd9f35A40fDa34020b1EC1487CccE90A`) |
+| `sb-dark-mode` | `shipped` | validators | 1 / 1 | team (`0x6720F8ff944325F36b9253654378FeF0ba16Ce3f`) |
+| `sb-csv-export` | `not_shipped` | validators | 1 / 1 | beneficiary (`0xb22486C043faD2C7da93511AE7d49619e8A188a1`) |
+| `sb-no-code` | `not_shipped` | code | 1 / 1 | beneficiary (`0xb22486C043faD2C7da93511AE7d49619e8A188a1`) |
+| `sb-release-page` | `expired` | default | 0 / 1 | beneficiary (`0xb22486C043faD2C7da93511AE7d49619e8A188a1`) |
+| `sb-undated` | `expired` | default | 0 / 0 | beneficiary (`0xb22486C043faD2C7da93511AE7d49619e8A188a1`) |
+| `sb-late` | `not_shipped` | validators | 1 / 1 | beneficiary (`0xb22486C043faD2C7da93511AE7d49619e8A188a1`) |
 
 Frozen pages (`get_snapshot`):
 
-* `sb-dark-mode`: sha-256 `0cfcfc335605434e951c0d2b1fbe97175ef75b65916195a79423fd1b74ca7c7d`, 259 chars, read whole: true, bond code present: true, frozen 2026-12-13 18:17:05 UTC
-* `sb-csv-export`: sha-256 `29e67c331936dc7bc6e5902769d495e28c6b686766e6efb8e0a39fe005f26ad5`, 187 chars, read whole: true, bond code present: true, frozen 2026-12-13 18:17:29 UTC
-* `sb-no-code`: sha-256 `4730787b1b121fdae0905f3067fe79d90466930d0874349695e4cd041fa19c85`, 116 chars, read whole: true, bond code present: false, frozen 2026-12-13 18:17:57 UTC
+* `sb-dark-mode`: sha-256 `81d422575d412f39dec9776c0c7d8f8b3f3f4fc427f0a32e8f391d5f4ca798c3`, 259 chars, read whole: true, bond code present: true, frozen 2026-12-15 17:23:10 UTC
+* `sb-csv-export`: sha-256 `a9aac07a5cb8e045b0439c4e0dbb1cd3d8eecd756a7bf5adb135fe5ebf83a332`, 187 chars, read whole: true, bond code present: true, frozen 2026-12-15 17:23:44 UTC
+* `sb-no-code`: sha-256 `9cc51da6a60c281956f81a46eced956f21bb5fa64f90f10e3cad2e367c4a1b14`, 116 chars, read whole: true, bond code present: false, frozen 2026-12-15 17:24:09 UTC
+* `sb-late`: sha-256 `8dd0434c88875da3bccd102a65341fefed53ee2ff787fb3f639f2e0506a6aeae`, 165 chars, read whole: true, bond code present: true, frozen 2026-12-15 17:34:05 UTC
 * `sb-release-page`: `no snapshot yet` (the page was never fetched)
+* `sb-undated`: `no snapshot yet` (the abstaining settle reverted, so nothing was frozen)
 
 Every attempt is readable with `get_reading(bond_id, n)`. Final wallet balances of the throwaway accounts (test GEN,
-after fees): team 96.9993, beneficiary 102.9998, stranger 99.9989.
+after fees): team 94.9992, beneficiary 104.9998, stranger 99.9983.
 
 ### What this run did not show
 
-* **A reading on which validators disagree.** Every reading landed on the first try, so the "disagreement reverts,
-  nothing is recorded, the reading is sent again" path was not exercised on chain (the script checks the attempt count
-  after every reading and would have resent it). Covered by `test_a_consensus_failure_reverts_and_records_nothing`,
-  `test_validators_must_see_the_same_page_or_the_reading_reverts`,
-  `test_a_forged_agreed_answer_with_shipped_not_matching_the_criteria_reverts`.
+* **A reading on which validators disagree.** Every reading landed on the first try (no resend in the log). Covered by
+  `test_a_consensus_failure_reverts_and_records_nothing`, `test_validators_must_see_the_same_page_or_the_reading_reverts`,
+  `test_a_forged_agreed_answer_with_shipped_not_matching_the_criteria_reverts`,
+  `test_a_forged_agreed_answer_whose_timing_does_not_follow_from_its_dates_reverts`.
+* **A date-only release on the deadline day, mixed dated/undated criteria.** Unit-tested:
+  `test_a_date_only_release_on_the_deadline_day_is_unknown_and_abstains`,
+  `test_one_late_criterion_decides_not_shipped_even_if_another_is_undated`,
+  `test_an_unreleased_criterion_decides_not_shipped_even_if_another_is_undated`.
 * **Three readings by majority, a page edited between readings, a page longer than 4000 characters, an `unclear`
-  answer.** Not run on chain (they need a page that changes or a model that fails on demand); covered by
-  `test_three_readings_decide_by_majority`, `test_the_page_is_frozen_at_the_first_reading_and_later_edits_change_nothing`,
+  answer.** Covered by `test_three_readings_decide_by_majority`,
+  `test_the_page_is_frozen_at_the_first_reading_and_later_edits_change_nothing`,
   `test_a_not_shipped_answer_from_a_partial_page_counts_for_nothing`,
   `test_a_malformed_or_unjudgeable_answer_counts_for_nothing`.
-* **A real team's page.** The demo pages are fixed texts served by httpbin (see above), not a live changelog.
+* **A false date.** A date is the team's own claim on its own page; see the README limits ("Backdating").
 * **Injection.** No injection page was run against live validators; unit-tested only.
+
+## Previous deploy
+
+`0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7` (2026-12-13, 22 transactions) ran the same lifecycle before the release-date
+check; its raw log is kept as [`docs/demo_run_v1.log`](docs/demo_run_v1.log). It is superseded: every doc, the console and
+CI now point at `0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93`.

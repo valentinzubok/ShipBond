@@ -10,7 +10,7 @@ import time
 import urllib.request
 
 RPC = "https://studio-dev.genlayer.com/api"
-ADDRESS = "0xfC833ddFD61f0593978b19169bECfA4Bbe28cBb7"
+ADDRESS = "0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93"
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / "contracts" / "ShipBond.py"
 
 

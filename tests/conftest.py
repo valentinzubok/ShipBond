@@ -159,7 +159,7 @@ def _install_fake_genlayer() -> None:
 
     gl.clock = 1_767_225_600  # 2026-01-01T00:00:00Z — tests move it with advance()
     gl.page = ""
-    gl.llm_reply = {"criteria": [True, True]}
+    gl.llm_reply = {"criteria": [True, True], "released_on": ["2025-12-20", "2025-12-20"]}
     gl.comparative_fails = False
     gl.consensus_override = None
     gl.principles = []
@@ -206,7 +206,7 @@ def advance(gl, seconds: int) -> None:
 def reset(gl) -> None:
     gl.clock = 1_767_225_600  # 2026-01-01T00:00:00Z — tests move it with advance()
     gl.page = ""
-    gl.llm_reply = {"criteria": [True, True]}
+    gl.llm_reply = {"criteria": [True, True], "released_on": ["2025-12-20", "2025-12-20"]}
     gl.comparative_fails = False
     gl.consensus_override = None
     gl.principles = []

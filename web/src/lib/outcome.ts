@@ -87,11 +87,11 @@ export function settleOutcome(attemptsBefore: number, reading: ReadingSeen): Out
     return {
       verdict: "pending",
       title: "No reading recorded",
-      detail: "The chain shows no new attempt. Validators that disagree on `shipped`, or on the page text, record nothing; run it again.",
+      detail: "The chain shows no new attempt. Validators that disagree on `shipped` or on the page text record nothing, and a release the page does not date at or before the deadline makes validators abstain (the settle is refused, nothing is recorded, the bond cannot go to the team on it).",
     };
   }
   if (reading.outcome === "final_shipped") {
-    return { verdict: "done", title: "SHIPPED", detail: "Validators agreed the page shows every criterion released. The bond can be paid out to the team." };
+    return { verdict: "done", title: "SHIPPED", detail: "Validators agreed the page shows every criterion released, each dated at or before the deadline (compared in code). The bond can be paid out to the team." };
   }
   if (reading.outcome === "final_not_shipped") {
     return {
@@ -99,7 +99,7 @@ export function settleOutcome(attemptsBefore: number, reading: ReadingSeen): Out
       title: "NOT shipped",
       detail: reading.finding === "code"
         ? "The bond code is not on the frozen page; decided in code, no model involved. The bond can be paid out to the beneficiary."
-        : "Validators agreed at least one criterion is not shown as released. The bond can be paid out to the beneficiary.",
+        : "Validators agreed at least one criterion is not shown as released, or its release is dated after the deadline. The bond can be paid out to the beneficiary.",
     };
   }
   if (reading.outcome === "vote_shipped" || reading.outcome === "vote_not_shipped") {

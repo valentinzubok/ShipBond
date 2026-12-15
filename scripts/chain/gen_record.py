@@ -24,6 +24,14 @@ for n, r in enumerate(txs, 1):
     rd = readings.get(r["hash"])
     if rd:
         cr = ", ".join("met" if c is True else "not met" if c is False else "-" for c in rd["criteria"])
+        if rd.get("timing"):
+            cr += "; release dates [%s] vs deadline %s" % (
+                ", ".join(
+                    "%s %s" % (d if d else "undated", t)
+                    for d, t in zip(rd.get("released_on") or [], rd["timing"])
+                ),
+                rd.get("deadline"),
+            )
         what += " → finding `%s`%s%s, outcome `%s`, status `%s`" % (
             rd["finding"],
             (" (" + rd["reason"] + ")") if rd["reason"] else "",

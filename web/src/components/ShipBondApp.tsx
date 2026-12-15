@@ -56,6 +56,8 @@ type Reading = {
   reason: string;
   outcome: string;
   criteria: (boolean | null)[];
+  released_on?: (string | null)[];
+  timing?: string[];
   shipped: boolean;
   complete: boolean;
   snapshot_hash: string;
@@ -373,6 +375,7 @@ export function ShipBondApp() {
                   <li key={r.attempt}>
                     <strong>#{r.attempt}</strong> {utc(r.at)} · <code>{r.finding}</code>{r.reason ? ` (${r.reason})` : ""} → <code>{r.outcome}</code>
                     {r.criteria.length ? ` · criteria [${r.criteria.map((c) => (c === true ? "met" : c === false ? "not met" : "-")).join(", ")}]` : ""}
+                    {r.timing && r.timing.length ? ` · release dates [${r.timing.map((t, i) => `${r.released_on?.[i] ?? "undated"} ${t}`).join(", ")}]` : ""}
                     {r.injection_flags.length ? <span className="warn"> · injection phrasing flagged: {r.injection_flags.join(", ")}</span> : null}
                   </li>
                 ))}
@@ -386,8 +389,9 @@ export function ShipBondApp() {
         <h2>Bond a promise</h2>
         <div className="confirm">
           <strong>Read before you send.</strong> Everything below is fixed for good: no owner, no setters, no cancel. Your GEN comes back only if,
-          after the deadline, validators agree the page shows every criterion as released and the page carries your bond code. If the page
-          cannot be read, the answer is unclear, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
+          after the deadline, validators agree the page shows every criterion as released, the page dates each release at or before the deadline
+          (checked in code against the stored deadline) and the page carries your bond code. An undated release does not count: validators
+          abstain and the settle is refused. If the page cannot be read, the answer is unclear, the release is undated, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
           bond is credited to you, not lost.
         </div>
         <div className="form">
