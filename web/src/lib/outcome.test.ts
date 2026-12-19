@@ -52,8 +52,13 @@ describe("settleOutcome", () => {
     expect(settleOutcome(0, r({ outcome: "final_not_shipped" })).title).toBe("NOT shipped");
     expect(settleOutcome(0, r({ outcome: "final_not_shipped", finding: "code" })).detail).toMatch(/bond code/);
   });
-  it("an unreachable page, an unclear answer or a partial negative decides nothing", () => {
-    expect(settleOutcome(0, r({ finding: "unreachable", outcome: "no_vote" })).verdict).toBe("refused");
+  it("an unreachable page at the first settle fails closed to the beneficiary", () => {
+    const o = settleOutcome(0, r({ finding: "unreachable", outcome: "final_not_shipped", status: "not_shipped" }));
+    expect(o.title).toBe("NOT shipped");
+    expect(o.detail).toMatch(/fails closed/);
+    expect(o.detail).toMatch(/never read/);
+  });
+  it("an unclear answer or a partial negative decides nothing", () => {
     expect(settleOutcome(0, r({ finding: "unclear", outcome: "no_vote" })).detail).toMatch(/counts for nothing/);
     expect(settleOutcome(0, r({ outcome: "partial_page_no_vote" })).detail).toMatch(/part of a page/);
   });

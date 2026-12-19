@@ -33,11 +33,12 @@ from datetime import datetime, timezone
 #                 with outcome `snapshot_frozen` and decides nothing, unless the bond code is
 #                 missing (decided in code, below). From then on the URL is never fetched again
 #                 for this bond: every later settle judges the stored snapshot, so a page edited
-#                 after the freeze changes nothing. A page that cannot be fetched records an
-#                 "unreachable" attempt, freezes nothing and decides nothing.
-#                 JUDGE - every later settle (a full reading_interval after the previous reading
-#                 or failed fetch; the first judgment may follow the freeze at once) reads the
-#                 stored snapshot only. If such a call reverts (validators disagree, malformed
+#                 after the freeze changes nothing. FAIL CLOSED: if that first settle finds the
+#                 page unreachable or empty, the bond is decided `not_shipped` at once, in code,
+#                 with no model call and nothing frozen. The team controls its page; a retry
+#                 would let it take the page down at the deadline, edit it, and bring it back.
+#                 JUDGE - every later settle (a full reading_interval after the previous reading;
+#                 the first judgment may follow the freeze at once) reads the stored snapshot only. If such a call reverts (validators disagree, malformed
 #                 agreed answer), the snapshot stays committed and the retry judges the same text.
 #                 The bond code (get_bond_code) must appear on the frozen page: it shows the page's
 #                 publisher took part. Missing -> not shipped, decided in code at the freeze, no
@@ -1051,10 +1052,17 @@ class ShipBond(gl.contract.Contract):
         )
 
     def _record_unreachable(self, b: dict, now: int, caller: str, status: str) -> str:
-        """The page could not be read: nothing is frozen, nothing is decided, the attempt is kept."""
+        """FAIL CLOSED: the page could not be read (error, 404, empty) at the first settle after
+        the deadline. The team controls its page, so an unreachable page is the team's risk: the
+        bond is decided `not_shipped` here, in code, with no model call and nothing frozen. There is
+        no later attempt, so a page taken down, edited and brought back is never read."""
         bid = b["bond_id"]
         b["attempts"] = int(b["attempts"]) + 1
         b["last_attempt_at"] = now
+        b["not_shipped_votes"] = majority(b["readings_required"])
+        b["status"] = STATUS_NOT_SHIPPED
+        b["decided_by"] = "code"
+        b["decided_at"] = now
         self._put_bond(b)
         record = {
             "bond_id": bid,
@@ -1063,7 +1071,7 @@ class ShipBond(gl.contract.Contract):
             "at_text": utc_text(now),
             "by": caller,
             "finding": FINDING_UNREACHABLE,
-            "reason": "page_" + status,
+            "reason": "page_" + status + "_at_first_settle_fails_closed",
             "page_status": status,
             "snapshot_hash": "",
             "complete": False,
@@ -1073,7 +1081,7 @@ class ShipBond(gl.contract.Contract):
             "released_on": [],
             "timing": [],
             "deadline": int(b["deadline"]),
-            "outcome": "no_vote",
+            "outcome": "final_" + STATUS_NOT_SHIPPED,
             "shipped_votes": int(b["shipped_votes"]),
             "not_shipped_votes": int(b["not_shipped_votes"]),
             "status": b["status"],
@@ -1086,13 +1094,13 @@ class ShipBond(gl.contract.Contract):
                 "bond_id": bid,
                 "attempt": int(b["attempts"]),
                 "finding": FINDING_UNREACHABLE,
-                "outcome": "no_vote",
+                "outcome": record["outcome"],
             },
         )
         return _dump(
             {
                 "finding": FINDING_UNREACHABLE,
-                "outcome": "no_vote",
+                "outcome": record["outcome"],
                 "shipped": False,
                 "status": b["status"],
             }

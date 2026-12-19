@@ -391,7 +391,7 @@ export function ShipBondApp() {
           <strong>Read before you send.</strong> Everything below is fixed for good: no owner, no setters, no cancel. Your GEN comes back only if,
           after the deadline, validators agree the page shows every criterion as released, the page dates each release at or before the deadline
           (checked in code against the stored deadline) and the page carries your bond code. An undated release does not count: the reading of the stored snapshot is recorded as
-          timing unknown and casts no vote. The page is frozen by the first settle before any judgment, so editing it later changes nothing. If the page cannot be read, the answer is unclear, the release is undated, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
+          timing unknown and casts no vote. The page is frozen by the first settle before any judgment, so editing it later changes nothing. If the page cannot be read at the first settle after the deadline (error, 404, empty), the bond is decided not shipped at once: keep your page up. If the answer is unclear, the release is undated, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
           bond is credited to you, not lost.
         </div>
         <div className="form">

@@ -465,67 +465,74 @@ def test_the_payout_updates_the_books_before_the_transfer():
     assert seen == {"paid": True, "held": "0"}
 
 
-# -- the page cannot be fetched -------------------------------------------------
+# -- the page cannot be fetched: fail closed ---------------------------------------
+#
+# The team controls its page. If the first settle after the deadline cannot read it (error, 404,
+# empty), the bond is decided not_shipped at once, in code, with no model call and nothing frozen.
+# A retry would let a late team take the page down at the deadline, edit it to an on-time date
+# and bring it back for the next settle to freeze.
 
 
-def test_an_unreachable_page_records_an_attempt_and_decides_nothing():
+def test_unreachable_at_the_first_attempt_pays_the_beneficiary():
     c = new()
     open_bond(c)
     gl.pages[URL] = Exception("404")
     to_deadline(c)
-    out = decide(c)
-    assert out["finding"] == "unreachable" and out["status"] == "open"
+    out = settle(c)
+    assert out["finding"] == "unreachable" and out["outcome"] == "final_not_shipped"
+    assert out["status"] == "not_shipped"
+    b = bond(c)
+    assert b["decided_by"] == "code" and not b["has_snapshot"]
     r = json.loads(c.get_reading("dark-mode", 1))
     assert r["finding"] == "unreachable" and r["page_status"] == "error"
     assert json.loads(c.get_snapshot("dark-mode")) == {"error": "no snapshot yet"}
-    assert gl.prompts == []
+    assert gl.prompts == [] and gl.principles == []
+    as_(TEAM)
+    assert json.loads(c.payout("dark-mode"))["paid_to"] == BENEF
+    assert gl.transfers == [(BENEF, GEN)]
 
 
-def test_an_empty_page_counts_as_unreachable():
+def test_an_empty_page_counts_as_unreachable_and_fails_closed():
     c = new()
     open_bond(c)
     gl.pages[URL] = "   "
     to_deadline(c)
-    assert decide(c)["finding"] == "unreachable"
+    assert settle(c)["status"] == "not_shipped"
     assert json.loads(c.get_reading("dark-mode", 1))["page_status"] == "empty"
 
 
-def test_an_unreachable_attempt_still_waits_a_full_interval():
+def test_the_page_comes_back_edited_and_is_never_frozen_or_judged():
+    c = new()
+    open_bond(c, readings="3")
+    gl.pages[URL] = Exception("taken down at the deadline")
+    to_deadline(c)
+    settle(c)
+    # While it was down the team edited it to an on-time date; now it is back.
+    gl.pages[URL] = on_time_edit()
+    gl.llm_reply = reply(True, True, dates=["2025-12-20", "2025-12-20"])
+    for _ in range(3):
+        advance(gl, INTERVAL)
+        with pytest.raises(UserError, match="already decided: not_shipped"):
+            settle(c)
+    assert gl.fetches == [URL]  # the one failed fetch; the restored page is never read
+    assert gl.prompts == [] and gl.principles == []
+    assert json.loads(c.get_snapshot("dark-mode")) == {"error": "no snapshot yet"}
+    gl.clock = bond(c)["settle_end"]
+    with pytest.raises(UserError, match="already decided"):
+        c.expire("dark-mode")
+    assert json.loads(c.payout("dark-mode"))["paid_to"] == BENEF
+    assert TEAM not in [t[0] for t in gl.transfers]
+
+
+def test_an_unreachable_page_is_decided_without_waiting_for_the_window():
     c = new()
     open_bond(c)
     gl.pages[URL] = Exception("down")
     to_deadline(c)
-    decide(c)
-    advance(gl, INTERVAL - 1)
-    with pytest.raises(UserError, match="next reading opens at"):
-        decide(c)
-
-
-def test_a_page_that_comes_back_is_read_on_the_next_attempt():
-    c = new()
-    open_bond(c)
-    gl.pages[URL] = Exception("down")
-    to_deadline(c)
-    decide(c)
-    gl.pages[URL] = shipped_page()
-    advance(gl, INTERVAL)
-    assert decide(c)["status"] == "shipped"
-    # unreachable attempt, freeze, judgment
-    assert bond(c)["attempts"] == 3 and bond(c)["readings"] == 1
-
-
-def test_a_page_down_for_the_whole_window_ends_with_the_beneficiary():
-    c = new()
-    open_bond(c)
-    gl.pages[URL] = Exception("down")
-    to_deadline(c)
-    while sched(c)["phase"] == "settle_window":
-        if sched(c)["can_settle"]:
-            decide(c)
-        advance(gl, 60)
-    c.expire("dark-mode")
-    c.payout("dark-mode")
-    assert gl.transfers == [(BENEF, GEN)]
+    settle(c)
+    s = sched(c)
+    assert s["status"] == "not_shipped" and s["can_settle"] is False and s["can_expire"] is False
+    assert s["can_payout"] is True and s["payee"] == BENEF
 
 
 def test_nobody_settles_and_expire_moves_the_bond():
@@ -1256,22 +1263,19 @@ def test_injection_phrasing_is_flagged_and_stored_with_the_reading():
 def test_every_reading_is_kept_with_its_evidence():
     c = new()
     open_bond(c, readings="3")
-    gl.pages[URL] = Exception("down")
-    to_deadline(c)
-    decide(c)
     gl.pages[URL] = shipped_page()
+    to_deadline(c)
+    decide(c)  # freeze (attempt 1) + first judgment (attempt 2)
+    gl.pages[URL] = Exception("down later: never fetched again")
     advance(gl, INTERVAL)
-    decide(c)  # freeze (attempt 2) + first judgment (attempt 3)
-    advance(gl, INTERVAL)
-    decide(c)  # second judgment (attempt 4): two of three -> shipped
-    r = [json.loads(c.get_reading("dark-mode", n)) for n in (1, 2, 3, 4)]
-    assert r[0]["finding"] == "unreachable"
-    assert r[1]["finding"] == "frozen" and r[1]["froze_snapshot"] is True
-    assert r[2]["froze_snapshot"] is False and r[3]["froze_snapshot"] is False
+    decide(c)  # second judgment (attempt 3): two of three -> shipped
+    r = [json.loads(c.get_reading("dark-mode", n)) for n in (1, 2, 3)]
+    assert r[0]["finding"] == "frozen" and r[0]["froze_snapshot"] is True
+    assert r[1]["froze_snapshot"] is False and r[2]["froze_snapshot"] is False
     h = M._hash_text(M._normalize(shipped_page()))
-    assert r[1]["snapshot_hash"] == r[2]["snapshot_hash"] == r[3]["snapshot_hash"] == h
-    assert r[3]["criteria"] == [True, True] and r[3]["status"] == "shipped"
-    assert json.loads(c.get_reading("dark-mode", 5)) == {"error": "no such reading"}
+    assert r[0]["snapshot_hash"] == r[1]["snapshot_hash"] == r[2]["snapshot_hash"] == h
+    assert r[2]["criteria"] == [True, True] and r[2]["status"] == "shipped"
+    assert json.loads(c.get_reading("dark-mode", 4)) == {"error": "no such reading"}
 
 
 def test_events_record_each_step():

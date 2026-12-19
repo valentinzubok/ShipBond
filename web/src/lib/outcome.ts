@@ -113,14 +113,15 @@ export function settleOutcome(attemptsBefore: number, reading: ReadingSeen): Out
       title: "NOT shipped",
       detail: reading.finding === "code"
         ? "The bond code is not on the frozen page; decided in code, no model involved. The bond can be paid out to the beneficiary."
-        : "Validators agreed at least one criterion is not shown as released, or its release is dated after the deadline. The bond can be paid out to the beneficiary.",
+        : reading.finding === "unreachable"
+          ? "The page could not be read (error, 404 or empty) at the first settle after the deadline. The team controls its page, so this fails closed: not shipped, decided in code, nothing frozen, no retry. A page restored later is never read. The bond can be paid out to the beneficiary."
+          : "Validators agreed at least one criterion is not shown as released, or its release is dated after the deadline. The bond can be paid out to the beneficiary.",
     };
   }
   if (reading.outcome === "vote_shipped" || reading.outcome === "vote_not_shipped") {
     return { verdict: "done", title: "Reading counted", detail: `This reading voted ${reading.outcome === "vote_shipped" ? "shipped" : "not shipped"}; more readings are needed for a majority.` };
   }
   const why: Record<string, string> = {
-    unreachable: "The page could not be fetched. Nothing was frozen or decided; the next attempt may read it.",
     unclear: "Validators could not judge the page. The reading is kept and counts for nothing.",
   };
   return {
