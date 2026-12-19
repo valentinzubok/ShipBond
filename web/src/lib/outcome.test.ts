@@ -36,11 +36,16 @@ describe("settleOutcome", () => {
     expect(settleOutcome(1, r({ attempt: 1 })).verdict).toBe("pending");
     expect(settleOutcome(0, null).verdict).toBe("pending");
   });
-  it("an undated release (validators abstain, settle refused, no attempt) is never shown as shipped", () => {
-    const o = settleOutcome(0, null);
-    expect(o.verdict).toBe("pending");
-    expect(o.title).not.toMatch(/SHIPPED/);
-    expect(o.detail).toMatch(/does not date at or before the deadline/);
+  it("an undated release (recorded as timing_unknown, no vote) is never shown as shipped", () => {
+    const o = settleOutcome(1, r({ attempt: 2, finding: "untimed", outcome: "timing_unknown", status: "open" }));
+    expect(o.verdict).toBe("refused");
+    expect(o.title).not.toMatch(/^SHIPPED/);
+    expect(o.detail).toMatch(/stored snapshot/);
+  });
+  it("the freeze is reported as a stored snapshot that decides nothing", () => {
+    const o = settleOutcome(0, r({ finding: "frozen", outcome: "snapshot_frozen", status: "open" }));
+    expect(o.title).toBe("Page frozen");
+    expect(o.detail).toMatch(/never the live page/);
   });
   it("final outcomes are named", () => {
     expect(settleOutcome(0, r({})).title).toBe("SHIPPED");

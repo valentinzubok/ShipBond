@@ -38,14 +38,18 @@ open_bond(bond_id, feature, criteria, evidence_url, beneficiary,
           ship_window, settle_window, readings_required, reading_interval)
                  PAYABLE, the team, value >= 1 GEN. Fixes everything for good. No owner, no setters,
                  no cancel. The deadline is ship_window seconds after this transaction.
-settle(bond_id)  anyone, AT or after the deadline and BEFORE deadline + settle_window, a full
-                 reading_interval after the previous attempt. The first settle that can read the page
-                 freezes it (sha-256 of the whole text); every later reading judges that frozen copy.
-                 The bond code must be on the page (checked in code). Validators answer per criterion
-                 (released? and the date the page gives) and MUST AGREE ON `shipped`. The contract
-                 compares each date with the stored deadline: met only if dated at or before it;
-                 an undated release -> validators abstain, settle reverts (UserError), nothing is
-                 recorded. 1 or 3 readings decide by majority, counted in code
+settle(bond_id)  anyone, AT or after the deadline and BEFORE deadline + settle_window.
+                 FREEZE: the first settle that can read the page fetches it once (strict_eq), and
+                 COMMITS the snapshot (text + sha-256) in a transaction with no model call and
+                 nothing after the fetch that can revert. Outcome `snapshot_frozen`, no vote.
+                 JUDGE: every later settle (a full reading_interval after the previous reading;
+                 the first may follow the freeze at once) reads the STORED snapshot only and never
+                 fetches the URL again. The bond code must be on the page (checked in code).
+                 Validators answer per criterion (released? and the date the page gives) and MUST
+                 AGREE ON `shipped`. The contract compares each date with the stored deadline: met
+                 only if dated at or before it; an undated release -> a recorded reading with
+                 outcome `timing_unknown`, no vote, snapshot kept. 1 or 3 readings decide by
+                 majority, counted in code
 expire(bond_id)  anyone, AT or after deadline + settle_window, if nothing was decided -> beneficiary
 payout(bond_id)  anyone, once, after an outcome: shipped -> team; not shipped / expired -> beneficiary
 withdraw_credit()            take back what open_bond refused to escrow
@@ -58,10 +62,10 @@ get_schedule / get_snapshot / get_reading(bond_id, n) / list_bonds(offset, limit
 | Decision | Why |
 |---|---|
 | **A fixed beneficiary, not a pool of backers.** If the feature is not shipped the whole bond goes to one address the team chose at creation (a user fund, a community treasury, the customer who was promised the feature). | It is the simplest design that is sound. Pro-rata payouts to backers who pledge would need a pledge deadline before the outcome is visible, an uncapped list of backers and dust handling, and a small late pledge would buy a large share of a large bond (a free option on someone else's failure). One beneficiary fixed at creation is exactly what the team knowingly risks, and anyone can read it before trusting the promise. |
-| **The page is fixed at creation; the snapshot is taken at the first reading after the deadline.** | The team cannot choose a friendlier page later. Freezing once means three readings judge the same text, so editing the page between readings changes nothing. |
+| **The page is fixed at creation; the snapshot is committed by the first settle after the deadline, in its own transaction, before any judgment.** | The team cannot choose a friendlier page later. The freeze transaction has no model call and nothing after the fetch can revert, so the agreed snapshot is always stored; every later settle judges that stored text, so editing the page after the freeze, or a judging transaction that reverts, never lets a retry see a fresh page. |
 | **The bond code must be on the page** (`shipbond-` + 16 hex of `sha256(bond_id:team)`), checked in code over the whole page. | It shows the publisher of the page took part in this bond, so a page about a similar feature by someone else cannot be used, and a code that is not there cannot be "found" by a model. Missing code = not shipped, no model call. |
 | **Unreachable page, unclear answer or a "not shipped" from an incomplete reading decide nothing; if nothing is decided by the end of the settle window the bond goes to the beneficiary.** | Proving the ship is the team's job and the team controls the page. A default refund to the team would let a team that did not ship escape by taking its page down or by blocking validators. |
-| **On time is decided in code from a date on the page, not by the model.** The model only copies the date the page gives for each release (or `null`); the contract compares that span (a whole day, a minute or a second) with the deadline stored at creation. An undated release, or a date-only release on the deadline day, makes validators abstain. | The deadline is what the team bonded. A model asked "was this on time?" can be talked round or guess; a date compared in code cannot. An undated page cannot pay the team: the settle reverts, and if the page never shows a dated release the bond expires to the beneficiary. |
+| **On time is decided in code from a date on the page, not by the model.** The model only copies the date the page gives for each release (or `null`); the contract compares that span (a whole day, a minute or a second) with the deadline stored at creation. An undated release, or a date-only release on the deadline day, is a recorded `timing_unknown` reading that casts no vote. | The deadline is what the team bonded. A model asked "was this on time?" can be talked round or guess; a date compared in code cannot. An undated page cannot pay the team: the reading is kept with the stored snapshot, and since the snapshot never changes, the bond expires to the beneficiary. |
 | **Nobody can settle before the deadline, not even the team.** | One clear time for the question. An early "shipped" path would let the team call for readings again and again until one comes out the way it wants. |
 | **`payout` is a separate call anyone can send.** | The verdict transaction moves no money; the payout names its payee from the stored outcome, and a beneficiary that never calls (a treasury contract, a lost key) cannot block the money from leaving. |
 
@@ -87,11 +91,12 @@ get_schedule / get_snapshot / get_reading(bond_id, n) / list_bonds(offset, limit
 | Settle is called twice / the bond is paid twice | After an outcome `settle` and `expire` are refused; `payout` works once | `test_settle_after_the_outcome_is_refused`, `test_expire_after_an_outcome_is_refused`, `test_payout_twice_is_refused` |
 | The page cannot be fetched | Recorded as an `unreachable` attempt (kept as evidence), nothing frozen, nothing decided; the next attempt may read it | `test_an_unreachable_page_records_an_attempt_and_decides_nothing`, `test_an_empty_page_counts_as_unreachable`, `test_a_page_that_comes_back_is_read_on_the_next_attempt` |
 | The page stays down, or nobody settles | `expire` after the settle window sends the bond to the beneficiary; no money is ever stuck | `test_a_page_down_for_the_whole_window_ends_with_the_beneficiary`, `test_nobody_settles_and_expire_moves_the_bond`, `test_a_half_finished_three_reading_bond_expires_to_the_beneficiary` |
-| The page changes (edited between readings, or differs between validators) | Frozen once at the first successful reading; later readings judge the frozen copy. Validators must freeze identical text (`strict_eq` on the page only) or the transaction reverts | `test_the_page_is_frozen_at_the_first_reading_and_later_edits_change_nothing`, `test_validators_must_see_the_same_page_or_the_reading_reverts`, `test_the_frozen_entry_has_no_node_specific_error_text` |
+| The page changes (edited between readings, or differs between validators) | Frozen once by the first successful settle; later readings judge the frozen copy. Validators must freeze identical text (`strict_eq` on the page only) or the freeze transaction reverts and nothing is stored | `test_the_page_is_frozen_at_the_first_reading_and_later_edits_change_nothing`, `test_validators_must_see_the_same_page_or_the_reading_reverts`, `test_the_frozen_entry_has_no_node_specific_error_text` |
 | Someone else's page about a similar feature is used | The page must carry this bond's code; another team's or bond's code does not count; decided in code over the whole page | `test_a_page_without_the_bond_code_is_not_shipped_in_code_without_the_model`, `test_another_teams_code_does_not_count`, `test_the_bond_code_differs_per_team_and_per_bond`, `test_the_code_is_found_anywhere_in_a_long_page` |
-| Validators agree loosely and still disagree on who is paid | The principle binds `shipped`: one validator saying shipped and another not is a disagreement, the reading reverts. The contract re-checks `shipped == all(criteria)`. No `strict_eq` fallback | `test_the_principle_binds_shipped`, `test_a_consensus_failure_reverts_and_records_nothing`, `test_there_is_no_strict_eq_fallback_for_the_verdict`, `test_a_forged_agreed_answer_with_shipped_not_matching_the_criteria_reverts`, `test_a_malformed_agreed_answer_reverts` |
+| Validators agree loosely and still disagree on who is paid | The principle binds `shipped`: one validator saying shipped and another not is a disagreement, the judging transaction reverts (the snapshot stays stored). The contract re-checks `shipped == all(criteria)`. No `strict_eq` fallback | `test_the_principle_binds_shipped`, `test_a_consensus_failure_reverts_the_judgment_but_keeps_the_snapshot`, `test_there_is_no_strict_eq_fallback_for_the_verdict`, `test_a_forged_agreed_answer_with_shipped_not_matching_the_criteria_reverts`, `test_a_malformed_agreed_answer_reverts` |
 | A malformed or evasive model answer decides | Only a JSON array of exactly one real boolean per criterion plus one date string or `null` per criterion counts; `"true"`, `1`, a wrong length, missing or non-string dates, `unjudgeable` or a model error is an `unclear` reading that counts for nothing (kept) | `test_a_malformed_or_unjudgeable_answer_counts_for_nothing` (15 cases), `test_shipped_is_computed_in_code_from_every_criterion` |
-| **The team ships late and posts an UNDATED release with the bond code before the first settle** (steward request) | A criterion counts as met only when the page dates its release at or before the deadline. The model extracts the date per criterion (`released_on`); the contract compares it with the stored deadline in code (`release_span`, `release_timing`, `timed_verdict`), and the deadline is pinned in the prompt as UTC text and unix seconds. Undated, unparseable, or a date-only release on the deadline day = timing unknown: validators abstain, `settle` reverts with `UserError` ("release timing unknown"), nothing is recorded, the bond can only expire to the beneficiary. A dated late release is not met. A forged agreed answer whose timing does not follow from its own dates reverts | `test_an_undated_release_after_the_deadline_abstains_and_never_pays_the_team`, `test_a_dated_late_release_is_not_met`, `test_a_dated_on_time_release_is_met`, `test_a_date_only_release_on_the_deadline_day_is_unknown_and_abstains`, `test_a_release_one_minute_late_or_early_is_decided_at_the_minute`, `test_a_missing_or_unparseable_release_date_is_unknown` (8 cases), `test_one_late_criterion_decides_not_shipped_even_if_another_is_undated`, `test_an_unreleased_criterion_decides_not_shipped_even_if_another_is_undated`, `test_the_deadline_is_pinned_in_the_prompt`, `test_a_forged_agreed_answer_whose_timing_does_not_follow_from_its_dates_reverts` |
+| **The team ships late and posts an UNDATED release with the bond code before the first settle** (steward request) | A criterion counts as met only when the page dates its release at or before the deadline. The model extracts the date per criterion (`released_on`); the contract compares it with the stored deadline in code (`release_span`, `release_timing`, `timed_verdict`), and the deadline is pinned in the prompt as UTC text and unix seconds. Undated, unparseable, or a date-only release on the deadline day = timing unknown: the reading is recorded with outcome `timing_unknown` and casts no vote, the bond can only expire to the beneficiary. A dated late release is not met. A forged agreed answer whose timing does not follow from its own dates reverts | `test_an_undated_release_after_the_deadline_abstains_and_never_pays_the_team`, `test_a_dated_late_release_is_not_met`, `test_a_dated_on_time_release_is_met`, `test_a_date_only_release_on_the_deadline_day_is_unknown_and_abstains`, `test_a_release_one_minute_late_or_early_is_decided_at_the_minute`, `test_a_missing_or_unparseable_release_date_is_unknown` (8 cases), `test_one_late_criterion_decides_not_shipped_even_if_another_is_undated`, `test_an_unreleased_criterion_decides_not_shipped_even_if_another_is_undated`, `test_the_deadline_is_pinned_in_the_prompt`, `test_a_forged_agreed_answer_whose_timing_does_not_follow_from_its_dates_reverts` |
+| **The first settle finds an undated release and reverts before saving the snapshot; a retry reads the page edited to an on-time date and pays the team** (steward rejection) | The snapshot is committed before any judgment that can revert: the first settle that can read the page only freezes it (`_freeze`: fetch under `strict_eq`, store text + sha-256, no model call, no consensus round, nothing after the fetch that raises). Every later settle (`_judge`) reads the stored snapshot, checks it against the committed hash, and never fetches the URL again. Unknown timing is no longer a revert: it is a recorded reading with outcome `timing_unknown`, no vote, snapshot kept. A judging transaction that reverts (validators disagree, malformed or forged agreed answer, model error) leaves the snapshot as it was, so the retry judges the same text. On chain: the same gist URL was edited from undated to on-time after the freeze, and the retries still judged the stored undated text; the bond expired to the beneficiary (see the deploy record) | `test_undated_first_fetch_is_stored_and_an_edited_on_time_page_never_pays_the_team`, `test_the_snapshot_is_reused_across_retries`, `test_the_stored_snapshot_hash_is_unchanged_after_a_retry`, `test_the_freeze_makes_no_model_call_and_cannot_revert_after_the_fetch`, `test_no_path_after_the_freeze_lets_a_retry_see_a_fresh_page` (4 cases: consensus failure, malformed, forged on-time, model error), `test_the_schedule_names_the_next_settle_step`, `test_a_consensus_failure_reverts_the_judgment_but_keeps_the_snapshot` |
 | One odd reading decides | `readings_required = 3` decides by majority of readings a full interval apart; 2 is refused | `test_three_readings_decide_by_majority`, `test_two_agreeing_readings_of_three_are_final` |
 | "Not shipped" from a page only partly read | A page within 4000 characters is read whole. A longer one keeps the head, windows around the bond code and the feature's words, then uncovered stretches, and is marked incomplete; from it only "shipped" counts | `test_a_page_within_the_budget_is_read_whole`, `test_a_long_page_keeps_the_head_and_windows_around_the_code_and_feature_words`, `test_a_long_page_fills_the_budget_with_uncovered_stretches`, `test_a_not_shipped_answer_from_a_partial_page_counts_for_nothing`, `test_a_shipped_answer_from_a_partial_page_counts`, `test_the_prompt_says_when_the_page_was_read_only_in_excerpts` |
 | The page talks the model into "shipped" | Page, feature and criteria are fenced as untrusted data, fence markers scrubbed; plans, "coming soon" and betas are not released by rule, and timing is compared in code, never answered by the model; instruction-like phrasing is flagged and stored with the reading | `test_the_page_and_brief_are_fenced_as_untrusted_data`, `test_fence_markers_inside_the_page_are_scrubbed`, `test_injection_phrasing_is_flagged_and_stored_with_the_reading` |
@@ -106,15 +111,19 @@ get_schedule / get_snapshot / get_reading(bond_id, n) / list_bonds(offset, limit
 * **The page tells the truth.** ShipBond checks what the team's own public page says, not the product. A team
   that writes "released" on its changelog without releasing is exposed by its users, not by the contract. Write
   criteria a page can prove (a settings path, a version number, a documented endpoint).
-* **Backdating.** An undated release no longer counts (validators abstain), and a release dated after the deadline
-  is not met, compared in code. But the date is the team's own words on the team's own page: the page is frozen at
-  the first successful reading in the settle window, not at the deadline, so a team could write a false, earlier
-  date before that reading. A beneficiary who cares should call `settle` right at the deadline (it is open to
-  anyone) and keep a copy of the page. Dates are read as UTC; a date-only entry spans the whole UTC day.
+* **Backdating before the freeze.** An undated release does not count (`timing_unknown`), a release dated after the
+  deadline is not met, compared in code, and once the page is frozen no edit changes anything. But the date is the
+  team's own words on the team's own page, and the page is frozen by the first successful settle in the settle
+  window, not at the deadline: a team could write a false, earlier date before anyone settles. A beneficiary who
+  cares should call `settle` right at the deadline (it is open to anyone; the freeze needs no model call) and keep
+  a copy of the page.
+* **A page edited while the freeze transaction runs.** The freeze stores only text every validator fetched
+  identically (`strict_eq`). If the page changes during that transaction, validators disagree, nothing is stored and
+  the next settle fetches again: no snapshot was ever agreed, so none is lost. Dates are read as UTC; a date-only entry spans the whole UTC day.
 * **Second wallets.** The team cannot name its own address as beneficiary, but it can name another wallet it
   controls. Read who the beneficiary is before you believe the bond means anything.
 * **Dynamic pages.** Validators must freeze identical text. A page that changes per request (timestamps,
-  personalised content) never freezes, every reading reverts, and the bond ends with the beneficiary. Use a
+  personalised content) never freezes, every freeze reverts, and the bond ends with the beneficiary. Use a
   static changelog, release or docs page.
 * **Network liveness.** If the network cannot complete a reading for the whole settle window, the bond goes to
   the beneficiary. Choose a settle window long enough for retries (the demo uses minutes; real bonds should use
@@ -130,18 +139,19 @@ get_schedule / get_snapshot / get_reading(bond_id, n) / list_bonds(offset, limit
 | | |
 |---|---|
 | Network | GenLayer Studio Dev / Studio Next — chain `61997` |
-| Contract | [`0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93`](https://explorer-studio-dev.genlayer.com/address/0xA8A8871d3Fa0c62EE7108BeDfdFf0B269a620f93) — CI checks the deployed code equals [`contracts/ShipBond.py`](contracts/ShipBond.py) (sha-256 `8c960e49ef85e2ca7eceb1b692495f2cd54f01df6de01a5aebd5f0f04c3117e8`) |
-| Runner | `py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0` (GenVM v0.4, current on the [official runners page](https://sdk.genlayer.com/main/executor/v0.4.0/python-sdk/available-runners.html) on 2026-12-13; this deploy accepted on 2026-12-15) |
-| Deploy record | [`STUDIO_DEV_DEPLOY.md`](STUDIO_DEV_DEPLOY.md) — six 1 GEN bonds, 29 transactions, 9 of them refused calls. **The steward's case on chain:** a page showing an undated release with the bond code made validators abstain — `settle` reverted with `UserError` "release timing unknown" ([tx](https://explorer-studio-dev.genlayer.com/tx/0xb2b6f6d0077555ead5c2fde26ce4229e1aad03ecd53860dce358289d4de206c9)), nothing recorded, the bond expired to the beneficiary. A release dated 17:32 UTC, after the 17:23:54 UTC deadline, was not met (beneficiary); a release dated the day before was met (team). Also: settle before the deadline, settle twice, a reading before the interval, expire while the window was open, settle after it, payout before an outcome, payout twice, a team naming itself beneficiary (refused with credit). Contract balance 0. Raw log: [`docs/demo_run.log`](docs/demo_run.log) |
+| Contract | [`0xEE69b5Ab461973B15FFe26F4F871C36096f6ea7F`](https://explorer-studio-dev.genlayer.com/address/0xEE69b5Ab461973B15FFe26F4F871C36096f6ea7F) — CI checks the deployed code equals [`contracts/ShipBond.py`](contracts/ShipBond.py) (sha-256 `dbe23707ccad61ba9b5c6ed369cb616d69b496c8ca6e8a0f3ff98a9d53b2e3e9`) |
+| Runner | `py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0` (GenVM v0.4; this deploy accepted on 2026-12-19) |
+| Deploy record | [`STUDIO_DEV_DEPLOY.md`](STUDIO_DEV_DEPLOY.md) — seven 1 GEN bonds, 41 transactions, 9 of them refused calls. **The steward's case on chain** (`sb-edited`): the first settle froze a gist page showing an undated release and committed the snapshot ([tx](https://explorer-studio-dev.genlayer.com/tx/0xea8cdaf1c7304aa12d4c0ebd81c36214529b2c9c47e8d940fd3ef1413b95fc05)); validators judged it `timing_unknown` ([tx](https://explorer-studio-dev.genlayer.com/tx/0xf7c70d04d59705b5ef6936385a866aa4828190062d0732f1525450434596f879)); the script then edited the SAME gist URL to an on-time date and checked it was served; two retries still judged the stored undated snapshot, `timing_unknown`, hash unchanged ([tx](https://explorer-studio-dev.genlayer.com/tx/0x34599ed12e7ef5d93878032f8b4bafa94437c43ee8c84c8faf5b8d18262e238b), [tx](https://explorer-studio-dev.genlayer.com/tx/0xac876a6740df1a5295738b8f96b68eb43f639e9b4f76713536ed610f51747569)); the bond expired and 1 GEN went to the beneficiary, not the team ([tx](https://explorer-studio-dev.genlayer.com/tx/0xfa8e47495d741e1091e6ee1fc013af0cbd3bc870fb8c8714f44ccf90002040be)). A release dated after the deadline was not met; a release dated the day before was met (team). Also: settle before the deadline, settle twice, a reading before the interval, expire while the window was open, settle after it, payout before an outcome (twice), payout twice, a team naming itself beneficiary (refused with credit). Contract balance 0. Raw log: [`docs/demo_run.log`](docs/demo_run.log) |
 
 ## Demo pages
 
-The pages read in the on-chain run are in [`fixtures/pages/`](fixtures/pages/). They were served by
-`https://httpbin.org/base64/<text>`, a public echo service that returns exactly the text encoded in its URL
-(this repository was not public yet, so `raw.githubusercontent.com` could not serve them). So the demo
-"changelogs" are fixed texts written for the demo about a made-up app, not a real team's page; the URL itself
-commits to the content. The bond whose page "never appears" used `https://httpbin.org/status/404`. A real bond
-points at the team's own changelog, release or docs page.
+The pages read in the on-chain run are in [`fixtures/pages/`](fixtures/pages/). Five were served by
+`https://httpbin.org/base64/<text>`, a public echo service that returns exactly the text encoded in its URL, so the
+URL itself commits to the content; the bond whose page "never appears" used `https://httpbin.org/status/404`. The
+steward's case needs ONE URL whose content changes, which httpbin cannot do: `sb-edited` read a public GitHub gist
+the demo script created and then edited after the freeze (both versions are in `fixtures/pages/edited_v1.md` and
+`edited_v2.md`, and in the gist's revision history). All are demo texts about made-up apps, not a real team's page.
+A real bond points at the team's own changelog, release or docs page.
 
 ## Console
 
@@ -157,7 +167,9 @@ It reads the live contract with `genlayer-js` (no backend) and writes through Me
 * **Bond a promise**: the form shows the bond code for your id and address before you send, and a warning that
   the bond goes to the beneficiary unless validators agree it shipped; you must tick it.
 * **Success is read from chain state, never from the receipt** ([`web/src/lib/outcome.ts`](web/src/lib/outcome.ts)):
-  a refused `open_bond` shows "NOT opened" and the credit with a withdraw button; a settle that recorded nothing,
+  a refused `open_bond` shows "NOT opened" and the credit with a withdraw button; the first settle is labelled
+  "freeze the page (step 1 of 2)" and reported as "Page frozen" (snapshot stored, nothing decided); a
+  `timing_unknown` reading is shown as "NOT shipped on time: release undated"; a settle that recorded nothing,
   an unreachable page or an unclear reading is shown as deciding nothing. Tested in
   [`outcome.test.ts`](web/src/lib/outcome.test.ts) and run in the CI `console` job (tsc, ESLint, vitest, build).
 
@@ -175,7 +187,7 @@ push. Every refusal raises `gl.vm.UserError`; every method takes `self`; helpers
 
 ```bash
 pip install -r requirements-dev.txt
-python3 -m pytest -q      # 126 tests (76 test functions, some parametrized)
+python3 -m pytest -q      # 135 tests (82 test functions, some parametrized)
 cd web && npm test        # 27 console tests (vitest)
 ```
 

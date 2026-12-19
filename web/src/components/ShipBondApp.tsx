@@ -339,7 +339,7 @@ export function ShipBondApp() {
               <ol>{bond.criteria.map((c) => <li key={c}>{c}</li>)}</ol>
 
               <div className="row">
-                {actions.settle ? <button disabled={!canSend} onClick={() => void onSettle()}>Settle: ask validators to read the page</button> : null}
+                {actions.settle ? <button disabled={!canSend} onClick={() => void onSettle()}>{bond.has_snapshot ? "Settle: validators judge the stored snapshot" : "Settle: freeze the page (step 1 of 2)"}</button> : null}
                 {actions.expire ? <button disabled={!canSend} onClick={() => void onExpire()}>Expire: nothing decided in time</button> : null}
                 {actions.payout ? <button disabled={!canSend} onClick={() => void onPayout()}>Pay out {fmtGen(BigInt(bond.amount))} GEN to {short(payee)}</button> : null}
                 {!actions.settle && !actions.expire && !actions.payout ? (
@@ -366,7 +366,7 @@ export function ShipBondApp() {
                   <blockquote>{snap.text}</blockquote>
                 </div>
               ) : (
-                <p className="muted">Not frozen yet. The first settle that can fetch the page freezes it; later edits change nothing.</p>
+                <p className="muted">Not frozen yet. The first settle that can fetch the page freezes it and stores the snapshot on chain, with no judgment in that transaction; every later settle judges the stored snapshot, so later edits change nothing.</p>
               )}
 
               <h3>Every attempt ({readings.length})</h3>
@@ -390,8 +390,8 @@ export function ShipBondApp() {
         <div className="confirm">
           <strong>Read before you send.</strong> Everything below is fixed for good: no owner, no setters, no cancel. Your GEN comes back only if,
           after the deadline, validators agree the page shows every criterion as released, the page dates each release at or before the deadline
-          (checked in code against the stored deadline) and the page carries your bond code. An undated release does not count: validators
-          abstain and the settle is refused. If the page cannot be read, the answer is unclear, the release is undated, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
+          (checked in code against the stored deadline) and the page carries your bond code. An undated release does not count: the reading of the stored snapshot is recorded as
+          timing unknown and casts no vote. The page is frozen by the first settle before any judgment, so editing it later changes nothing. If the page cannot be read, the answer is unclear, the release is undated, or nobody settles before the settle window ends, the bond goes to the beneficiary. A refused
           bond is credited to you, not lost.
         </div>
         <div className="form">

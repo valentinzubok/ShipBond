@@ -22,27 +22,39 @@ from datetime import datetime, timezone
 #                 beneficiary who receives the bond if the feature is not shipped, the deadline
 #                 (elapsed seconds from now), the settle window after it, the readings required
 #                 (1 or 3) and the gap between readings. No owner, no setters, no cancel.
-#   settle        anyone, only AT or after the deadline and BEFORE the end of the settle window,
-#                 a full reading_interval after the previous attempt. The deadline is checked
-#                 first, before any fetch: nobody, the team included, can settle early.
-#                 The first settle that can read the page freezes it whole (sha-256 of the whole
-#                 normalized text; a page over MAX_READ_CHARS keeps a gap-free digest and is marked
-#                 incomplete). Every later reading judges that frozen snapshot, so editing the page
-#                 after the first reading changes nothing. A page that cannot be fetched records an
-#                 "unreachable" attempt and decides nothing.
+#   settle        anyone, only AT or after the deadline and BEFORE the end of the settle window.
+#                 The deadline is checked first, before any fetch: nobody, the team included, can
+#                 settle early. settle works in two kinds of transaction, and the evidence is
+#                 committed in the first before any judgment that could revert:
+#                 FREEZE - the first settle that can read the page freezes it whole (sha-256 of the
+#                 whole normalized text; a page over MAX_READ_CHARS keeps a gap-free digest and is
+#                 marked incomplete) and commits that snapshot to state in a transaction with no
+#                 model call and nothing that can revert after the fetch. It records a reading
+#                 with outcome `snapshot_frozen` and decides nothing, unless the bond code is
+#                 missing (decided in code, below). From then on the URL is never fetched again
+#                 for this bond: every later settle judges the stored snapshot, so a page edited
+#                 after the freeze changes nothing. A page that cannot be fetched records an
+#                 "unreachable" attempt, freezes nothing and decides nothing.
+#                 JUDGE - every later settle (a full reading_interval after the previous reading
+#                 or failed fetch; the first judgment may follow the freeze at once) reads the
+#                 stored snapshot only. If such a call reverts (validators disagree, malformed
+#                 agreed answer), the snapshot stays committed and the retry judges the same text.
 #                 The bond code (get_bond_code) must appear on the frozen page: it shows the page's
-#                 publisher took part. Missing -> not shipped, decided in code, no model call.
-#                 Otherwise validators answer per criterion and MUST AGREE ON `shipped`. A round
-#                 in which they disagree reverts and records nothing. A "not shipped" answer from
-#                 an incomplete snapshot counts for nothing (it may be in the part not read).
+#                 publisher took part. Missing -> not shipped, decided in code at the freeze, no
+#                 model call. Otherwise validators answer per criterion and MUST AGREE ON
+#                 `shipped`. A round in which they disagree reverts and records nothing (the
+#                 snapshot is already stored). A "not shipped" answer from an incomplete snapshot
+#                 counts for nothing (it may be in the part not read).
 #                 On time, decided in code: for every criterion the model reports whether the page
 #                 shows it released and copies the date the page gives for that release (or null).
 #                 The contract compares that date with the stored deadline. A criterion counts as
 #                 met only when the whole dated span (a day, a minute or a second) ends AT or
 #                 before the deadline; a release dated after it is late = not met. When the outcome
 #                 would depend on a release with no date, or a date-only release on the deadline
-#                 day, the timing is unknown: validators abstain, settle reverts with UserError,
-#                 nothing is recorded, and the bond never goes to the team on an undated page.
+#                 day, the timing is unknown: the reading is RECORDED with finding `untimed` and
+#                 outcome `timing_unknown`, it casts no vote, the snapshot is kept, and the bond
+#                 stays on its path to expire to the beneficiary. It never goes to the team on an
+#                 undated page, and editing the page afterwards cannot change what is judged.
 #   expire        anyone, AT or after the end of the settle window, if nothing was decided: the bond
 #                 goes to the beneficiary. Proving the ship is the team's job and the team controls
 #                 the page; a default refund to the team would let a team that did not ship escape
@@ -89,6 +101,7 @@ FINDING_UNCLEAR = "unclear"
 FINDING_CODE = "code"
 FINDING_UNREACHABLE = "unreachable"
 FINDING_UNTIMED = "untimed"
+FINDING_FROZEN = "frozen"
 FINDINGS = (FINDING_JUDGED, FINDING_UNCLEAR, FINDING_UNTIMED)
 
 TIMING_ON_TIME = "on_time"
@@ -624,7 +637,9 @@ def judge_once(bond: dict, snap: dict, flags: list) -> str:
 
 
 def decide_shipped(bond: dict, snap: dict, flags: list) -> dict:
-    """One consensus round. No fallback: a consensus failure or a malformed answer reverts."""
+    """One consensus round over the STORED snapshot. No fallback: a consensus failure or a
+    malformed agreed answer reverts this judging transaction only; the snapshot was committed
+    by an earlier freeze transaction and is not touched, so a retry judges the same text."""
 
     def leader_fn() -> str:
         return judge_once(bond, snap, flags)
@@ -663,11 +678,11 @@ def decide_shipped(bond: dict, snap: dict, flags: list) -> dict:
     ):
         raise gl.vm.UserError("the agreed answer failed the contract's own check")
     if check["finding"] == FINDING_UNTIMED:
-        raise gl.vm.UserError(
-            "release timing unknown: the page does not date the release at or before the "
-            "deadline "
-            + utc_text(bond["deadline"])
-            + "; validators abstain and nothing is recorded"
+        # Recorded, not reverted: the snapshot was committed by the freeze transaction and this
+        # reading is kept as `timing_unknown`. It casts no vote, so the team is never paid on it.
+        check["reason"] = (
+            "release timing unknown: the frozen page does not date the release at or before "
+            "the deadline " + utc_text(bond["deadline"])
         )
     return check
 
@@ -805,6 +820,8 @@ class ShipBond(gl.contract.Contract):
             "shipped_votes": 0,
             "not_shipped_votes": 0,
             "has_snapshot": False,
+            "snapshot_hash": "",
+            "frozen_at": 0,
             "status": STATUS_OPEN,
             "decided_by": "",
             "decided_at": 0,
@@ -824,7 +841,10 @@ class ShipBond(gl.contract.Contract):
 
     @gl.public.write
     def settle(self, bond_id: str) -> str:
-        """One reading of the evidence page. Anyone may call; it takes a bond id only."""
+        """One step on the evidence. Anyone may call; it takes a bond id only.
+
+        With no snapshot yet it is a FREEZE: fetch once, commit the snapshot, no model call.
+        With a snapshot it is a JUDGE: validators read the stored snapshot, never the URL."""
         bid = _normalize_id(bond_id)
         b = self._get_bond(bid)
         if b["status"] != STATUS_OPEN:
@@ -842,36 +862,45 @@ class ShipBond(gl.contract.Contract):
             raise gl.vm.UserError(
                 "the settle window closed at " + str(b["settle_end"]) + "; call expire"
             )
-        if int(b["attempts"]) > 0:
+        if int(b["last_attempt_at"]) > 0:
             next_at = int(b["last_attempt_at"]) + int(b["reading_interval"])
             if now < next_at:
                 raise gl.vm.UserError("the next reading opens at " + str(next_at))
 
         caller = str(gl.message.sender_address)
-        froze_now = False
-        if b["has_snapshot"]:
-            snap = json.loads(self.snapshots.get(bid, "{}"))
-        else:
-            page = freeze_page(
-                b["evidence_url"], b["bond_code"], keywords_of(b["feature"], b["bond_code"])
-            )
-            if page.get("status") != "ok":
-                return self._record_unreachable(b, now, caller, str(page.get("status")))
-            snap = {
-                "url": b["evidence_url"],
-                "text": page["text"],
-                "content_hash": page["content_hash"],
-                "hash_algo": HASH_ALGO,
-                "total_chars": int(page["total_chars"]),
-                "read_chars": int(page["read_chars"]),
-                "complete": bool(page["complete"]),
-                "code_present": bool(page["code_present"]),
-                "frozen_at": now,
-                "frozen_by": caller,
-                "injection_flags": injection_flags(page["text"])[:6],
-            }
-            froze_now = True
+        if not b["has_snapshot"]:
+            return self._freeze(b, now, caller)
+        return self._judge(b, now, caller)
 
+    def _freeze(self, b: dict, now: int, caller: str) -> str:
+        """FREEZE transaction: fetch once under strict_eq and commit the snapshot.
+
+        Nothing after the fetch can revert: no model call, no consensus round, only
+        deterministic code over the agreed text. So the snapshot validators agreed on is always
+        stored, and no later call can make the contract see a different (edited) page."""
+        bid = b["bond_id"]
+        page = freeze_page(
+            b["evidence_url"], b["bond_code"], keywords_of(b["feature"], b["bond_code"])
+        )
+        if page.get("status") != "ok":
+            return self._record_unreachable(b, now, caller, str(page.get("status")))
+        snap = {
+            "url": b["evidence_url"],
+            "text": str(page.get("text", "")),
+            "content_hash": str(page.get("content_hash", "")),
+            "hash_algo": HASH_ALGO,
+            "total_chars": int(page.get("total_chars", 0)),
+            "read_chars": int(page.get("read_chars", 0)),
+            "complete": page.get("complete") is True,
+            "code_present": page.get("code_present") is True,
+            "frozen_at": now,
+            "frozen_by": caller,
+            "injection_flags": injection_flags(str(page.get("text", "")))[:6],
+        }
+        self.snapshots[bid] = _dump(snap)
+        b["has_snapshot"] = True
+        b["snapshot_hash"] = snap["content_hash"]
+        b["frozen_at"] = now
         flags = injection_flags(snap["text"], b["feature"], *b["criteria"])
         if not snap["code_present"]:
             # Decided in code over the whole frozen page: no model can find a code that is not
@@ -882,13 +911,87 @@ class ShipBond(gl.contract.Contract):
                 "shipped": False,
                 "criteria": [],
             }
+            return self._record_reading(b, snap, data, now, caller, flags, True)
+        b["attempts"] = int(b["attempts"]) + 1
+        self._put_bond(b)
+        record = self._reading_record(b, snap, now, caller, flags)
+        record.update(
+            {
+                "finding": FINDING_FROZEN,
+                "reason": "snapshot_committed_before_any_judgment",
+                "froze_snapshot": True,
+                "outcome": "snapshot_frozen",
+            }
+        )
+        self.readings_log["%s#%d" % (bid, int(b["attempts"]))] = _dump(record)
+        self._event(
+            "BondFrozen",
+            {
+                "bond_id": bid,
+                "attempt": int(b["attempts"]),
+                "snapshot_hash": snap["content_hash"],
+            },
+        )
+        return _dump(
+            {
+                "finding": FINDING_FROZEN,
+                "outcome": "snapshot_frozen",
+                "shipped": False,
+                "status": b["status"],
+                "snapshot_hash": snap["content_hash"],
+            }
+        )
+
+    def _judge(self, b: dict, now: int, caller: str) -> str:
+        """JUDGE transaction: validators read the snapshot stored by the freeze. The URL is not
+        fetched. If this transaction reverts, the snapshot is untouched."""
+        snap = json.loads(self.snapshots.get(b["bond_id"], "{}"))
+        if snap.get("content_hash", "") != b["snapshot_hash"]:
+            raise gl.vm.UserError("stored snapshot does not match its committed hash")
+        flags = injection_flags(snap["text"], b["feature"], *b["criteria"])
+        if not snap["code_present"]:
+            data = {
+                "finding": FINDING_CODE,
+                "reason": "bond_code_missing",
+                "shipped": False,
+                "criteria": [],
+            }
         else:
             data = decide_shipped(b, snap, flags)
-        finding = data["finding"]
+        return self._record_reading(b, snap, data, now, caller, flags, False)
 
-        if froze_now:
-            self.snapshots[bid] = _dump(snap)
-            b["has_snapshot"] = True
+    def _reading_record(self, b: dict, snap: dict, now: int, caller: str, flags: list) -> dict:
+        return {
+            "bond_id": b["bond_id"],
+            "attempt": int(b["attempts"]),
+            "at": now,
+            "at_text": utc_text(now),
+            "by": caller,
+            "finding": "",
+            "reason": "",
+            "page_status": "ok",
+            "snapshot_hash": snap["content_hash"],
+            "snapshot_frozen_at": int(snap["frozen_at"]),
+            "complete": bool(snap["complete"]),
+            "froze_snapshot": False,
+            "shipped": False,
+            "criteria": [],
+            "released_on": [],
+            "timing": [],
+            "deadline": int(b["deadline"]),
+            "outcome": "no_vote",
+            "shipped_votes": int(b["shipped_votes"]),
+            "not_shipped_votes": int(b["not_shipped_votes"]),
+            "status": b["status"],
+            "injection_flags": flags[:6],
+        }
+
+    def _record_reading(
+        self, b: dict, snap: dict, data: dict, now: int, caller: str, flags: list, froze: bool
+    ) -> str:
+        """Book one judgment of the stored snapshot (or the code check at the freeze)."""
+        bid = b["bond_id"]
+        finding = data["finding"]
         b["attempts"] = int(b["attempts"]) + 1
         b["readings"] = int(b["readings"]) + 1
         b["last_attempt_at"] = now
@@ -897,6 +1000,8 @@ class ShipBond(gl.contract.Contract):
         if finding == FINDING_CODE:
             b["not_shipped_votes"] = need
             outcome = "vote_not_shipped"
+        elif finding == FINDING_UNTIMED:
+            outcome = "timing_unknown"
         elif finding == FINDING_JUDGED:
             if data["shipped"]:
                 b["shipped_votes"] = int(b["shipped_votes"]) + 1
@@ -912,29 +1017,19 @@ class ShipBond(gl.contract.Contract):
             b["decided_at"] = now
             outcome = "final_" + b["status"]
         self._put_bond(b)
-        record = {
-            "bond_id": bid,
-            "attempt": int(b["attempts"]),
-            "at": now,
-            "at_text": utc_text(now),
-            "by": caller,
-            "finding": finding,
-            "reason": str(data.get("reason", "")),
-            "page_status": "ok",
-            "snapshot_hash": snap["content_hash"],
-            "complete": bool(snap["complete"]),
-            "froze_snapshot": froze_now,
-            "shipped": bool(data.get("shipped")) if finding == FINDING_JUDGED else False,
-            "criteria": list(data.get("criteria", [])),
-            "released_on": list(data.get("released_on", [])),
-            "timing": list(data.get("timing", [])),
-            "deadline": int(b["deadline"]),
-            "outcome": outcome,
-            "shipped_votes": int(b["shipped_votes"]),
-            "not_shipped_votes": int(b["not_shipped_votes"]),
-            "status": b["status"],
-            "injection_flags": flags[:6],
-        }
+        record = self._reading_record(b, snap, now, caller, flags)
+        record.update(
+            {
+                "finding": finding,
+                "reason": str(data.get("reason", "")),
+                "froze_snapshot": froze,
+                "shipped": bool(data.get("shipped")) if finding == FINDING_JUDGED else False,
+                "criteria": list(data.get("criteria", [])),
+                "released_on": list(data.get("released_on", [])),
+                "timing": list(data.get("timing", [])),
+                "outcome": outcome,
+            }
+        )
         self.readings_log["%s#%d" % (bid, int(b["attempts"]))] = _dump(record)
         self._event(
             "BondRead",
@@ -951,6 +1046,7 @@ class ShipBond(gl.contract.Contract):
                 "outcome": outcome,
                 "shipped": record["shipped"],
                 "status": b["status"],
+                "snapshot_hash": snap["content_hash"],
             }
         )
 
@@ -1092,7 +1188,7 @@ class ShipBond(gl.contract.Contract):
         now = now_seconds()
         is_open = b["status"] == STATUS_OPEN
         next_at = int(b["deadline"])
-        if int(b["attempts"]) > 0:
+        if int(b["last_attempt_at"]) > 0:
             next_at = max(next_at, int(b["last_attempt_at"]) + int(b["reading_interval"]))
         in_window = int(b["deadline"]) <= now < int(b["settle_end"])
         if now < int(b["deadline"]):
@@ -1110,6 +1206,11 @@ class ShipBond(gl.contract.Contract):
                 "phase": phase,
                 "status": b["status"],
                 "next_reading_at": next_at,
+                "next_settle_step": (
+                    ("judge" if b["has_snapshot"] else "freeze") if is_open else "none"
+                ),
+                "has_snapshot": bool(b["has_snapshot"]),
+                "snapshot_hash": b["snapshot_hash"],
                 "can_settle": bool(is_open and in_window and now >= next_at),
                 "can_expire": bool(is_open and now >= int(b["settle_end"])),
                 "can_payout": bool(b["status"] in DECIDED and not b["paid"]),

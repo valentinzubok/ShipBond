@@ -3,7 +3,8 @@
 Knobs:
   gl.clock              the transaction datetime, in unix seconds (see advance())
   gl.page               text the source page returns (str, or an Exception to raise)
-  gl.llm_reply          raw model output (str/dict, or an Exception to raise)
+  gl.llm_reply          raw model output (str/dict, an Exception to raise, or a function of
+                        the prompt for a model that answers from the text it was shown)
   gl.comparative_fails  when True, eq_principle.prompt_comparative raises
   gl.consensus_override a forged agreed answer returned instead of the leader's
   gl.principles         every consensus principle used
@@ -121,6 +122,8 @@ def _install_fake_genlayer() -> None:
     def _exec_prompt(prompt, response_format=None):
         gl.prompts.append(prompt)
         reply = gl.llm_reply
+        if callable(reply):  # a model that answers from the text it was given
+            reply = reply(prompt)
         if isinstance(reply, Exception):
             raise reply
         return reply

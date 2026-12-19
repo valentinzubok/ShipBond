@@ -1,6 +1,8 @@
 // ShipBond demo on Studio Dev. State-aware: every wait is measured against chain state.
 // Usage: ADDR=0x... node run.mjs   (resumable: done steps are kept in done.json)
 import fs from "fs";
+import crypto from "crypto";
+import { execFileSync } from "child_process";
 import { createClient } from "genlayer-js";
 import { studioDevnet } from "genlayer-js/chains";
 import { acct, rpc, bal, fmt, read, call, retry, GEN } from "./lib.mjs";
@@ -66,6 +68,7 @@ async function waitChainTime(id, ts, why) {
 }
 /** A reading that must change state; a reading whose validators did not agree is sent again. */
 async function reading(step, id) {
+  if (done[step]) { log({ step, note: "already done", hash: done[step] }); return getBond(id); }
   for (let attempt = 1; attempt <= 4; attempt++) {
     const before = await getBond(id);
     if (before.status !== "open") return before;
@@ -78,7 +81,8 @@ async function reading(step, id) {
       const after = await getBond(id);
       if (after.attempts > before.attempts) {
         const rec = J(await read("get_reading", [id, after.attempts]));
-        log({ step, bond: id, attempt: after.attempts, finding: rec.finding, reason: rec.reason, shipped: rec.shipped, criteria: rec.criteria, released_on: rec.released_on, timing: rec.timing, deadline: rec.deadline, outcome: rec.outcome, status: rec.status, complete: rec.complete, snapshot_hash: rec.snapshot_hash, flags: rec.injection_flags, tx: r.hash });
+        log({ step, bond: id, attempt: after.attempts, finding: rec.finding, reason: rec.reason, shipped: rec.shipped, criteria: rec.criteria, released_on: rec.released_on, timing: rec.timing, deadline: rec.deadline, outcome: rec.outcome, status: rec.status, complete: rec.complete, froze_snapshot: rec.froze_snapshot, snapshot_hash: rec.snapshot_hash, flags: rec.injection_flags, tx: r.hash });
+        mark(step, r.hash);
         return after;
       }
       await sleep(10000);
@@ -88,23 +92,13 @@ async function reading(step, id) {
   throw new Error("reading never landed for " + id);
 }
 
-/** A settle that must be refused because the release is undated (validators abstain). */
-async function abstain(step, id) {
-  if (done[step]) { log({ step, note: "already done", hash: done[step] }); return; }
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    const s = await sched(id);
-    if (!s.can_settle) await waitChainTime(id, s.next_reading_at + 2, "settle window of " + id);
-    const before = await getBond(id);
-    const r = await call(roles.stranger, "settle", [id], 0n, false);
-    const msg = r.exec === "ERROR" ? await errOf(r.hash) : "";
-    const after = await getBond(id);
-    log({ step: step + (attempt > 1 ? ` (resend ${attempt})` : ""), role: "stranger", sender: roles.stranger.address, fn: "settle", args: [id], value: "0.0000", hash: r.hash, exec: r.exec, status: r.rec.statusName || r.rec.status, msg, attempts_before: before.attempts, attempts_after: after.attempts, bond_status_after: after.status, has_snapshot_after: after.has_snapshot });
-    if (r.exec === "ERROR" && /timing unknown/.test(msg)) { mark(step, r.hash); return; }
-    if (after.status !== "open") throw new Error("undated bond was decided: " + after.status);
-    await sleep(15000);
-  }
-  throw new Error("no abstain refusal landed for " + id);
+/** The served page, normalized the way the contract normalizes it, and its sha-256. */
+async function served(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  const t = (await r.text()).split(/\s+/).filter(Boolean).join(" ");
+  return { text: t, sha256: crypto.createHash("sha256").update(t, "utf8").digest("hex") };
 }
+const sha = (t) => crypto.createHash("sha256").update(t.split(/\s+/).filter(Boolean).join(" "), "utf8").digest("hex");
 
 // ---------------------------------------------------------------- run
 for (const [k, a] of Object.entries(roles)) {
@@ -112,14 +106,15 @@ for (const [k, a] of Object.entries(roles)) {
   log({ step: "account", role: k, address: a.address });
 }
 const T = roles.team.address, B = roles.beneficiary.address;
-const IDS = ["sb-dark-mode", "sb-csv-export", "sb-no-code", "sb-release-page", "sb-undated", "sb-late"];
+const IDS = ["sb-dark-mode", "sb-csv-export", "sb-no-code", "sb-release-page", "sb-undated", "sb-late", "sb-edited"];
 const code = {};
 for (const id of IDS) code[id] = await read("get_bond_code", [id, T]);
 log({ step: "codes", code });
 
 // Dates on the pages are UTC calendar days. "Yesterday" is a whole day before any deadline set today.
 const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
-const Y = day(-1);
+const Y = done.Y || day(-1);
+mark("Y", Y);
 const pages = {
   shipped: `Acme Notes changelog. ${Y} - v2.4 released. Dark mode is now available to every user: open Settings > Appearance and choose Dark. It is part of the stable release, not a beta. ShipBond ${code["sb-dark-mode"]}. Earlier: 2026-11-30 - v2.3 faster search.`,
   notyet: `Acme Notes changelog. ${Y} - v2.4 released with faster sync. Coming soon: CSV export of all notes is in progress and planned for a later release. ShipBond ${code["sb-csv-export"]}.`,
@@ -137,6 +132,28 @@ if (!done.lateAt) {
   const hhmm = at.toISOString().slice(0, 16).replace("T", " ");
   U.late = await fixture("late", `Acme Notes changelog. ${hhmm} UTC - v2.5 released. Note templates are now available to every user in the stable release. ShipBond ${code["sb-late"]}.`);
 }
+// The steward's scenario needs ONE URL whose content changes: a public GitHub gist we control.
+// Version 1 (served at the freeze): an undated release. Version 2 (pushed after the freeze): the
+// same release dated the day before the deadline, i.e. "on time".
+const GIST_FILE = "shipbond-edited.md";
+const EDIT_V1 = `Pinboard app release notes. New release: Pinned notes are now available to every user in the stable release. Pin a note from the note menu. ShipBond ${code["sb-edited"]}.`;
+const EDIT_V2 = `Pinboard app release notes. ${Y} - v4.1 released. Pinned notes are now available to every user in the stable release. Pin a note from the note menu. ShipBond ${code["sb-edited"]}.`;
+if (!done.gist) {
+  fs.writeFileSync(`${FIX}/edited_v1.md`, EDIT_V1 + "\n");
+  fs.writeFileSync(`${FIX}/edited_v2.md`, EDIT_V2 + "\n");
+  fs.writeFileSync(GIST_FILE, EDIT_V1 + "\n");
+  const out = execFileSync("gh", ["gist", "create", "--public", "-d", "ShipBond demo page (Studio Dev run): its content is edited during the run", GIST_FILE], { encoding: "utf8" }).trim();
+  const id = out.split("/").pop();
+  const user = execFileSync("gh", ["api", "user", "--jq", ".login"], { encoding: "utf8" }).trim();
+  mark("gist", { id, page: out, raw: `https://gist.githubusercontent.com/${user}/${id}/raw/${GIST_FILE}` });
+}
+U.edited = done.gist.raw;
+for (let i = 0; i < 40; i++) {
+  const s = await served(U.edited);
+  if (s.text === EDIT_V1 || done["edit pushed"]) break;
+  await sleep(15000);
+}
+log({ step: "fixture", name: "edited (gist, version 1: undated)", url: U.edited, gist: done.gist.page, chars: EDIT_V1.length, sha256: sha(EDIT_V1), served_sha256: (await served(U.edited)).sha256 });
 mark("urls", U);
 
 const crit = (a) => JSON.stringify(a);
@@ -146,51 +163,93 @@ const OFF = ["Users can use the app offline", "Offline mode is released"];
 const REL = ["The v3.0 release page lists the new plugin API as released"];
 const TAGS = ["Users can add tags to notes", "Tags are in a stable release"];
 const TPL = ["Users can create notes from templates", "Templates are in a stable release"];
+const PIN = ["Users can pin notes", "Pinned notes are in a stable release"];
 const open = (id, feature, c, url, ship, settleW) => [id, feature, crit(c), url, B, String(ship), String(settleW), "1", "120"];
 
-await send("1 open with the team as its own beneficiary (refused, value credited)", "team", "open_bond", ["sb-self", "Dark mode", crit(DARK), U.shipped, T, "300", "600", "1", "120"], GEN);
-await send("2 open the dark-mode bond (page dated the day before, 1 GEN, deadline in 300 s)", "team", "open_bond", open("sb-dark-mode", "Dark mode for Acme Notes", DARK, U.shipped, 300, 600), GEN);
+await send("1 open with the team as its own beneficiary (refused, value credited)", "team", "open_bond", ["sb-self", "Dark mode", crit(DARK), U.shipped, T, "300", "1500", "1", "120"], GEN);
+await send("2 open the dark-mode bond (page dated the day before, 1 GEN, deadline in 300 s)", "team", "open_bond", open("sb-dark-mode", "Dark mode for Acme Notes", DARK, U.shipped, 300, 1500), GEN);
 await send("3 the team settles before the deadline", "team", "settle", ["sb-dark-mode"]);
-await send("4 open the CSV-export bond (1 GEN)", "team", "open_bond", open("sb-csv-export", "CSV export for Acme Notes", CSV, U.notyet, 300, 600), GEN);
-await send("5 open a bond whose page lacks the bond code (1 GEN)", "team", "open_bond", open("sb-no-code", "Offline mode for Acme Notes", OFF, U.nocode, 300, 600), GEN);
-await send("6 open a bond on a release page that never appears (1 GEN)", "team", "open_bond", open("sb-release-page", "Plugin API in Acme Notes v3.0", REL, U.missing, 300, 1200), GEN);
-await send("7 open a bond whose page shows an UNDATED release with the code (1 GEN)", "team", "open_bond", open("sb-undated", "Tags for Acme Notes", TAGS, U.undated, 300, 600), GEN);
-await send("8 open a bond whose page dates the release AFTER the deadline (1 GEN)", "team", "open_bond", open("sb-late", "Note templates for Acme Notes", TPL, U.late, 300, 1200), GEN);
-await send("9 payout before any outcome", "stranger", "payout", ["sb-dark-mode"]);
+await send("4 open the CSV-export bond (1 GEN)", "team", "open_bond", open("sb-csv-export", "CSV export for Acme Notes", CSV, U.notyet, 300, 1500), GEN);
+await send("5 open a bond whose page lacks the bond code (1 GEN)", "team", "open_bond", open("sb-no-code", "Offline mode for Acme Notes", OFF, U.nocode, 300, 1500), GEN);
+await send("6 open a bond on a release page that never appears (1 GEN)", "team", "open_bond", open("sb-release-page", "Plugin API in Acme Notes v3.0", REL, U.missing, 300, 1500), GEN);
+await send("7 open a bond whose page shows an UNDATED release with the code (1 GEN)", "team", "open_bond", open("sb-undated", "Tags for Acme Notes", TAGS, U.undated, 300, 1500), GEN);
+await send("8 open a bond whose page dates the release AFTER the deadline (1 GEN)", "team", "open_bond", open("sb-late", "Note templates for Acme Notes", TPL, U.late, 300, 1500), GEN);
+await send("9 open the steward's-case bond on a page we will EDIT (gist, undated now, 1 GEN)", "team", "open_bond", open("sb-edited", "Pinned notes for Pinboard", PIN, U.edited, 300, 1800), GEN);
+await send("10 payout before any outcome", "stranger", "payout", ["sb-dark-mode"]);
 log({ step: "bonds read", list: J(await read("list_bonds", [0, 10])), credit: await read("get_credit", [T]), late_deadline: (await getBond("sb-late")).deadline, late_release_at: done.lateAt });
 
 let b = await getBond("sb-dark-mode");
 await waitChainTime("sb-dark-mode", b.deadline + 2, "dark-mode deadline");
-await reading("10 settle dark-mode (page dated before the deadline)", "sb-dark-mode");
-await send("11 settle dark-mode again", "team", "settle", ["sb-dark-mode"]);
-await reading("12 settle csv-export (page says coming soon)", "sb-csv-export");
-await reading("13 settle no-code (bond code missing)", "sb-no-code");
-await abstain("14 settle undated (release has no date: validators abstain)", "sb-undated");
-await reading("15 settle release-page (page cannot be fetched)", "sb-release-page");
-await send("16 settle release-page again before the interval", "stranger", "settle", ["sb-release-page"]);
-await send("17 expire release-page while the settle window is open", "stranger", "expire", ["sb-release-page"]);
+await reading("11 settle dark-mode: freeze the page", "sb-dark-mode");
+await reading("12 settle dark-mode: judge the stored snapshot (dated before the deadline)", "sb-dark-mode");
+await send("13 settle dark-mode again", "team", "settle", ["sb-dark-mode"]);
+await reading("14 settle csv-export: freeze the page", "sb-csv-export");
+await reading("15 settle csv-export: judge the stored snapshot (coming soon)", "sb-csv-export");
+await reading("16 settle no-code: freeze the page (bond code missing, decided in code)", "sb-no-code");
+await reading("17 settle undated: freeze the page", "sb-undated");
+await reading("18 settle undated: judge the stored snapshot (release has no date)", "sb-undated");
+await reading("19 settle edited: freeze the gist page (undated release)", "sb-edited");
+await reading("20 settle edited: judge the stored snapshot (release has no date)", "sb-edited");
+const frozen = J(await read("get_snapshot", ["sb-edited"]));
+log({ step: "snapshot after freeze", bond: "sb-edited", content_hash: frozen.content_hash, frozen_at: frozen.frozen_at, text: frozen.text, local_v1_sha256: sha(EDIT_V1) });
+
+// The team edits the SAME URL to show an on-time date.
+if (!done["edit pushed"]) {
+  fs.writeFileSync(GIST_FILE, EDIT_V2 + "\n");
+  execFileSync("gh", ["gist", "edit", done.gist.id, "--filename", GIST_FILE, GIST_FILE], { encoding: "utf8" });
+  mark("edit pushed", new Date().toISOString());
+  log({ step: "edit", note: "gist edited to version 2: the same release, dated " + Y + " (before the deadline)", url: U.edited, local_v2_sha256: sha(EDIT_V2) });
+}
+
+await reading("21 settle release-page (page cannot be fetched)", "sb-release-page");
+await send("22 settle release-page again before the interval", "stranger", "settle", ["sb-release-page"]);
+await send("23 expire release-page while the settle window is open", "stranger", "expire", ["sb-release-page"]);
 b = await getBond("sb-late");
 await waitChainTime("sb-late", Math.max(b.deadline, done.lateAt) + 62, "late release time has passed");
-await reading("18 settle late (release dated after the deadline)", "sb-late");
-await send("19 pay out dark-mode (to the team)", "stranger", "payout", ["sb-dark-mode"], 0n, true);
-await send("20 pay out dark-mode again", "beneficiary", "payout", ["sb-dark-mode"]);
-await send("21 pay out csv-export (to the beneficiary)", "stranger", "payout", ["sb-csv-export"], 0n, true);
-await send("22 pay out no-code (to the beneficiary)", "beneficiary", "payout", ["sb-no-code"], 0n, true);
-await send("23 pay out late (to the beneficiary)", "stranger", "payout", ["sb-late"], 0n, true);
+await reading("24 settle late: freeze the page", "sb-late");
+await reading("25 settle late: judge the stored snapshot (release dated after the deadline)", "sb-late");
+
+// The edited page must really be served at the URL before the retry, or the retry proves nothing.
+let sv;
+for (let i = 0; i < 80; i++) {
+  sv = await served(U.edited);
+  if (sv.text === EDIT_V2) break;
+  await sleep(15000);
+}
+if (sv.text !== EDIT_V2) throw new Error("the gist never served version 2");
+log({ step: "served after edit", url: U.edited, served_sha256: sv.sha256, served_text: sv.text, stored_snapshot_hash: frozen.content_hash, differs: sv.sha256 !== frozen.content_hash });
+await reading("26 settle edited AFTER the edit: retry judges the stored snapshot, not the on-time edit", "sb-edited");
+await reading("27 settle edited again: the same stored snapshot", "sb-edited");
+const after = J(await read("get_snapshot", ["sb-edited"]));
+log({ step: "snapshot after retries", bond: "sb-edited", content_hash: after.content_hash, unchanged: after.content_hash === frozen.content_hash, served_now_sha256: (await served(U.edited)).sha256 });
+
+await send("28 pay out dark-mode (to the team)", "stranger", "payout", ["sb-dark-mode"], 0n, true);
+await send("29 pay out dark-mode again", "beneficiary", "payout", ["sb-dark-mode"]);
+await send("30 pay out csv-export (to the beneficiary)", "stranger", "payout", ["sb-csv-export"], 0n, true);
+await send("31 pay out no-code (to the beneficiary)", "beneficiary", "payout", ["sb-no-code"], 0n, true);
+await send("32 pay out late (to the beneficiary)", "stranger", "payout", ["sb-late"], 0n, true);
+await send("33 the team pays out its edited bond before any outcome", "team", "payout", ["sb-edited"]);
 b = await getBond("sb-undated");
 await waitChainTime("sb-undated", b.settle_end + 2, "undated settle window end");
-await send("24 expire undated (the release was never dated on time)", "stranger", "expire", ["sb-undated"]);
-await send("25 pay out undated (to the beneficiary, not the team)", "stranger", "payout", ["sb-undated"], 0n, true);
+await send("34 expire undated (the release was never dated on time)", "stranger", "expire", ["sb-undated"]);
+await send("35 pay out undated (to the beneficiary, not the team)", "stranger", "payout", ["sb-undated"], 0n, true);
 b = await getBond("sb-release-page");
 await waitChainTime("sb-release-page", b.settle_end + 2, "release-page settle window end");
-await send("26 settle release-page after the settle window", "stranger", "settle", ["sb-release-page"]);
-await send("27 expire release-page (nobody proved it shipped)", "stranger", "expire", ["sb-release-page"]);
-await send("28 pay out release-page (to the beneficiary)", "stranger", "payout", ["sb-release-page"], 0n, true);
-await send("29 the team withdraws the credit from step 1", "team", "withdraw_credit", [], 0n, true);
+await send("36 settle release-page after the settle window", "stranger", "settle", ["sb-release-page"]);
+await send("37 expire release-page (nobody proved it shipped)", "stranger", "expire", ["sb-release-page"]);
+await send("38 pay out release-page (to the beneficiary)", "stranger", "payout", ["sb-release-page"], 0n, true);
+b = await getBond("sb-edited");
+await waitChainTime("sb-edited", b.settle_end + 2, "edited settle window end");
+await send("39 expire edited (the stored snapshot never showed an on-time release)", "stranger", "expire", ["sb-edited"]);
+await send("40 pay out edited (to the beneficiary, not the team that edited its page)", "stranger", "payout", ["sb-edited"], 0n, true);
+await send("41 the team withdraws the credit from step 1", "team", "withdraw_credit", [], 0n, true);
 
 const end = { balance: J(await read("get_balance", [])) };
 for (const id of IDS) {
-  end[id] = { bond: await getBond(id), schedule: await sched(id), snapshot: J(await read("get_snapshot", [id])) };
+  const bb = await getBond(id);
+  const rs = [];
+  for (let n = 1; n <= bb.attempts; n++) rs.push(J(await read("get_reading", [id, n])));
+  end[id] = { bond: bb, schedule: await sched(id), snapshot: J(await read("get_snapshot", [id])), readings: rs };
 }
 log({ step: "end", ...end });
 for (const [k, a] of Object.entries(roles)) log({ step: "end balance", role: k, gen: fmt(await bal(a.address)) });

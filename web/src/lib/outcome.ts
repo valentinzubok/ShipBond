@@ -87,7 +87,21 @@ export function settleOutcome(attemptsBefore: number, reading: ReadingSeen): Out
     return {
       verdict: "pending",
       title: "No reading recorded",
-      detail: "The chain shows no new attempt. Validators that disagree on `shipped` or on the page text record nothing, and a release the page does not date at or before the deadline makes validators abstain (the settle is refused, nothing is recorded, the bond cannot go to the team on it).",
+      detail: "The chain shows no new attempt. Validators that disagree on the page text freeze nothing; validators that disagree on `shipped` record nothing, and the snapshot already stored stays as it is for the next reading.",
+    };
+  }
+  if (reading.outcome === "snapshot_frozen") {
+    return {
+      verdict: "done",
+      title: "Page frozen",
+      detail: "The page was fetched once and its snapshot is now stored on chain, before any judgment. Nothing is decided yet: the next settle asks validators to judge this stored snapshot, never the live page, so later edits change nothing.",
+    };
+  }
+  if (reading.outcome === "timing_unknown") {
+    return {
+      verdict: "refused",
+      title: "NOT shipped on time: release undated",
+      detail: "Validators read the stored snapshot and the release has no date at or before the deadline. The reading is recorded and casts no vote; the snapshot is kept. The bond cannot go to the team on it and, unless a reading of the same snapshot proves an on-time release, it expires to the beneficiary.",
     };
   }
   if (reading.outcome === "final_shipped") {

@@ -32,12 +32,13 @@ for n, r in enumerate(txs, 1):
                 ),
                 rd.get("deadline"),
             )
-        what += " → finding `%s`%s%s, outcome `%s`, status `%s`" % (
+        what += " → finding `%s`%s%s, outcome `%s`, status `%s`%s" % (
             rd["finding"],
             (" (" + rd["reason"] + ")") if rd["reason"] else "",
             (", criteria [" + cr + "]") if cr else "",
             rd["outcome"],
             rd["status"],
+            (", snapshot `%s…`" % rd["snapshot_hash"][:12]) if rd.get("snapshot_hash") else "",
         )
     h = r["hash"]
     out.append(
